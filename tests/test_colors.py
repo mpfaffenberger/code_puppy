@@ -96,9 +96,10 @@ def test_reload_keeps_code_puppys_theme_and_identity(
     installed_distribution: None, home: Path
 ) -> None:
     """``/reload`` reloads pax modules; Code Puppy's colours and branding must survive."""
-    from pydantic_ai_pax.config import builtins
+    from pydantic_ai_pax import app
+    from pydantic_ai_pax.config import builtins, credential_store
     from pydantic_ai_pax.config.settings_store import SettingsStore
-    from pydantic_ai_pax.runtime import reloading
+    from pydantic_ai_pax.runtime import imported_sessions, reloading
     from pydantic_ai_pax.ui.rendering import branding as upstream_branding
     from pydantic_ai_pax.ui.rendering import splash as upstream_splash
     from pydantic_ai_pax.ui.rendering import theme
@@ -116,6 +117,12 @@ def test_reload_keeps_code_puppys_theme_and_identity(
         assert upstream_splash.LIGHT_PURPLE == colors.ORCHID
         assert upstream_branding.print_banner is branding.print_banner
         assert SettingsStore().path == home / ".code_puppy" / "config.db"
+        assert credential_store.credentials_path(account="x").parent == (
+            home / ".code_puppy"
+        )
+        assert app.create_stock_agent("test").name == "code-puppy"
+        assert getattr(app.chat, "_puppy_wrapped", False)
+        assert "puppy" in imported_sessions.IMPORT_SOURCES
         assert all(plugin in builtins.STOCK_PLUGINS for plugin in PUPPY_PLUGINS)
 
 
