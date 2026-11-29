@@ -452,29 +452,22 @@ def fake_console(
     return console
 
 
-def test_switching_escapes_on_and_off_keeps_every_other_mode_bit(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("later", "expected"),
+    [(0x17, [0x7, 0x13]), (None, [0x7])],
+    ids=["the-tui-changed-another-bit", "the-console-is-gone"],
+)
+def test_switching_escapes_off_later_clears_only_the_vt_bit(
+    monkeypatch: pytest.MonkeyPatch, later: int | None, expected: list[int]
 ) -> None:
     console = fake_console(monkeypatch, 0x3)
     restore = _enable_windows_vt(1)
     assert console.set_to == [0x7]
 
-    console.mode = 0x17  # The UI after the splash changed another bit.
+    console.mode = later
     assert restore is not None
     restore()
-    assert console.set_to == [0x7, 0x13]
-
-
-def test_switching_escapes_off_on_a_console_that_is_gone_does_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    console = fake_console(monkeypatch, 0x3)
-    restore = _enable_windows_vt(1)
-
-    console.mode = None
-    assert restore is not None
-    restore()
-    assert console.set_to == [0x7]
+    assert console.set_to == expected
 
 
 def test_a_console_with_escapes_already_on_is_left_alone(
