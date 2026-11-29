@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import sqlite3
 import sys
 from pathlib import Path
@@ -142,3 +144,72 @@ def test_an_opt_out_reaches_the_splash(
     main.main_entry()
 
     assert events[0] == ("splash", False)
+
+
+def reset(winerror: int) -> ConnectionResetError:
+    """A reset as Windows raises it: ``winerror`` is set only there."""
+    exc = ConnectionResetError(winerror, "An existing connection was forcibly closed")
+    exc.winerror = winerror  # type: ignore[attr-defined]
+    return exc
+
+
+def asyncio_callback_error(exc: BaseException) -> None:
+    """Report ``exc`` the way a Proactor transport's teardown callback does."""
+    loop = asyncio.new_event_loop()
+    try:
+        loop.call_exception_handler(
+            {
+                "message": "Exception in callback _call_connection_lost()",
+                "exception": exc,
+            }
+        )
+    finally:
+        loop.close()
+
+
+def test_a_peer_reset_traceback_stays_off_the_display(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.ERROR, "asyncio"), main.quiet_peer_resets():
+        asyncio_callback_error(reset(main.WSAECONNRESET))
+
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "exc", [reset(10053), ConnectionResetError("no winerror"), RuntimeError("boom")]
+)
+def test_every_other_asyncio_error_still_shows(
+    caplog: pytest.LogCaptureFixture, exc: BaseException
+) -> None:
+    with caplog.at_level(logging.ERROR, "asyncio"), main.quiet_peer_resets():
+        asyncio_callback_error(exc)
+
+    assert [record.exc_info[1] for record in caplog.records] == [exc]  # type: ignore[index]
+
+
+def test_peer_resets_show_again_once_pup_exits(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with main.quiet_peer_resets():
+        pass
+    with caplog.at_level(logging.ERROR, "asyncio"):
+        asyncio_callback_error(reset(main.WSAECONNRESET))
+
+    assert len(caplog.records) == 1
+
+
+def test_pax_runs_with_peer_resets_quieted(
+    launch: tuple[list[object], list[object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic_ai_pax.cli import cli
+
+    filters: list[object] = []
+    monkeypatch.setattr(
+        cli,
+        "run",
+        lambda *, splash: filters.extend(logging.getLogger("asyncio").filters),
+    )
+    main.main_entry()
+
+    assert main._not_a_peer_reset in filters
