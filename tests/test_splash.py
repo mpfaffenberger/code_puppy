@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -289,7 +290,11 @@ def test_a_failing_frame_hands_the_screen_back(
         ({"size": (45, 24)}, False),
         ({"size": (80, 21)}, False),
         ({"size": (46, 22)}, True),
+        # A Windows stream with no console behind it.
         ({"platform": "win32"}, False),
+        ({"platform": "win32", "vt": True}, True),
+        ({"platform": "win32", "vt": False}, False),
+        ({"platform": "win32", "vt": OSError("not a console")}, False),
         ({"platform": "linux"}, True),
         # `PYTHONIOENCODING=ascii`, or a C locale: the glyphs cannot be written.
         ({"encoding": "ascii"}, False),
@@ -315,9 +320,29 @@ def test_the_splash_only_runs_on_a_capable_terminal(
         monkeypatch.setattr(shutil, "get_terminal_size", lambda: size)
     if "platform" in change:
         monkeypatch.setattr(sys, "platform", change["platform"])
+    if "vt" in change:
+        monkeypatch.setattr(FakeTerminal, "fileno", lambda self: 1, raising=False)
+        monkeypatch.setattr(
+            "code_puppy.splash._enable_windows_vt", lambda fd: _console(change["vt"])
+        )
 
     splash = Splash(enabled=bool(change.get("enabled", True)))
     assert splash._enabled is enabled
+
+
+def _console(answer: object) -> bool:
+    """A Windows console that grants, refuses, or fails to switch on escapes."""
+    if isinstance(answer, BaseException):
+        raise answer
+    return bool(answer)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the Windows console API")
+def test_a_windows_file_that_is_no_console_gets_no_escapes(tmp_path: Path) -> None:
+    from code_puppy.splash import _enable_windows_vt
+
+    with open(tmp_path / "log.txt", "w") as file:
+        assert _enable_windows_vt(file.fileno()) is False
 
 
 class RecordingSplash:

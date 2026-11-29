@@ -46,6 +46,43 @@ def _speaks_unicode(stream: object) -> bool:
         return False
 
 
+def _enable_windows_vt(fd: int) -> bool:
+    """Switch on escape handling for the Windows console behind ``fd``.
+
+    Windows 10 and later understand escapes once virtual terminal processing
+    is on; Windows Terminal turns it on by itself. False if ``fd`` is not a
+    console or the console refuses.
+    """
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    enable_virtual_terminal_processing = 0x0004
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = msvcrt.get_osfhandle(fd)
+    mode = wintypes.DWORD()
+    if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    if mode.value & enable_virtual_terminal_processing:
+        return True
+    return bool(
+        kernel32.SetConsoleMode(handle, mode.value | enable_virtual_terminal_processing)
+    )
+
+
+def _speaks_escapes(stream: object) -> bool:
+    """Whether ``stream``'s terminal acts on escapes instead of printing them.
+
+    POSIX terminals always do; a Windows console does once asked to.
+    """
+    if sys.platform != "win32":
+        return True
+    try:
+        return _enable_windows_vt(stream.fileno())  # type: ignore[attr-defined]
+    except (AttributeError, ImportError, OSError, ValueError):
+        return False
+
+
 class Splash:
     """Own the alternate screen and animate a scene until :meth:`stop`."""
 
@@ -67,8 +104,8 @@ class Splash:
             and os.getenv("TERM") != "dumb"
             and size.columns >= MIN_COLUMNS
             and size.lines >= MIN_LINES
-            and sys.platform != "win32"
             and _speaks_unicode(self._stream)
+            and _speaks_escapes(self._stream)
         )
 
     def frame(self, tick: int, columns: int, lines: int) -> str:
