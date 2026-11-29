@@ -7,15 +7,20 @@ it animates. The order below is load-bearing; see ``distribution``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import sys
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from code_puppy import identity
 
 NO_SPLASH_VARIABLES = ("CODE_PUPPY_NO_SPLASH", "CLAI_NO_SPLASH")
+WSAECONNRESET = 10054
+"""Windows' "connection forcibly closed by the remote host"."""
 
 
 def _load_dotenv() -> None:
@@ -105,6 +110,32 @@ def _own_command(argv: list[str]) -> int | None:
     return migrate.main(argv[2:])
 
 
+def _not_a_peer_reset(record: logging.LogRecord) -> bool:
+    exc = record.exc_info[1] if record.exc_info else None
+    return not (
+        isinstance(exc, ConnectionResetError)
+        and getattr(exc, "winerror", None) == WSAECONNRESET
+    )
+
+
+@contextmanager
+def quiet_peer_resets() -> Iterator[None]:
+    """Keep Windows' WinError 10054 socket-teardown traceback off the live display.
+
+    When a server drops an idle keep-alive connection, asyncio's Proactor loop
+    raises it while closing the socket and logs it on the ``asyncio`` logger.
+    The connection was already gone; nothing is lost. Only this record is
+    dropped: every other asyncio error still reaches stderr. Remove once
+    pydantic/pydantic-ai#14639 ships in the pinned pax.
+    """
+    logger = logging.getLogger("asyncio")
+    logger.addFilter(_not_a_peer_reset)
+    try:
+        yield
+    finally:
+        logger.removeFilter(_not_a_peer_reset)
+
+
 def main_entry() -> None:
     """Start Code Puppy: pydantic-ai-pax with Code Puppy's identity installed."""
     _load_dotenv()
@@ -131,7 +162,7 @@ def main_entry() -> None:
         from pydantic_ai_pax.__main__ import quiet_telemetry_logs
         from pydantic_ai_pax.cli.cli import run
 
-        with warnings.catch_warnings(), quiet_telemetry_logs():
+        with warnings.catch_warnings(), quiet_telemetry_logs(), quiet_peer_resets():
             if not sys.warnoptions:
                 # Library warnings are advice for whoever wired the agent, not
                 # the person at the prompt, and stderr output tears through the
