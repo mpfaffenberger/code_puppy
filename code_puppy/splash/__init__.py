@@ -16,6 +16,7 @@ import random
 import shutil
 import sys
 import threading
+from collections.abc import Callable
 
 from code_puppy.splash.canvas import Canvas, truecolor
 from code_puppy.splash.scenes import SCENES, Scene, caption
@@ -46,41 +47,52 @@ def _speaks_unicode(stream: object) -> bool:
         return False
 
 
-def _enable_windows_vt(fd: int) -> bool:
+def _nothing() -> None:
+    """Nothing to undo."""
+
+
+def _enable_windows_vt(fd: int) -> Callable[[], None] | None:
     """Switch on escape handling for the Windows console behind ``fd``.
 
     Windows 10 and later understand escapes once virtual terminal processing
-    is on; Windows Terminal turns it on by itself. False if ``fd`` is not a
-    console or the console refuses.
+    is on; Windows Terminal turns it on by itself. Returns what puts the
+    console back as it was, or None if ``fd`` is not a console or it refuses.
     """
     import ctypes
     import msvcrt
-    from ctypes import wintypes
 
     enable_virtual_terminal_processing = 0x0004
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     handle = msvcrt.get_osfhandle(fd)
-    mode = wintypes.DWORD()
+    mode = ctypes.c_ulong()
     if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-        return False
-    if mode.value & enable_virtual_terminal_processing:
-        return True
-    return bool(
-        kernel32.SetConsoleMode(handle, mode.value | enable_virtual_terminal_processing)
-    )
+        return None
+    original = mode.value
+    if original & enable_virtual_terminal_processing:
+        return _nothing
+    if not kernel32.SetConsoleMode(
+        handle, original | enable_virtual_terminal_processing
+    ):
+        return None
+
+    def restore() -> None:
+        kernel32.SetConsoleMode(handle, original)
+
+    return restore
 
 
-def _speaks_escapes(stream: object) -> bool:
-    """Whether ``stream``'s terminal acts on escapes instead of printing them.
+def _switch_on_escapes(stream: object) -> Callable[[], None] | None:
+    """Make ``stream``'s terminal act on escapes; return what undoes that.
 
-    POSIX terminals always do; a Windows console does once asked to.
+    POSIX terminals always do, so there is nothing to undo. None if the
+    terminal would print escapes instead of acting on them.
     """
     if sys.platform != "win32":
-        return True
+        return _nothing
     try:
         return _enable_windows_vt(stream.fileno())  # type: ignore[attr-defined]
     except (AttributeError, ImportError, OSError, ValueError):
-        return False
+        return None
 
 
 class Splash:
@@ -95,6 +107,8 @@ class Splash:
         self._lock = threading.Lock()
         """Held for each write, so no frame can follow the one that leaves the screen."""
         self._thread: threading.Thread | None = None
+        self._undo_escapes: Callable[[], None] = _nothing
+        """Puts the terminal's escape handling back as :meth:`start` found it."""
         self._deep = truecolor()
         size = shutil.get_terminal_size()
         self._enabled = (
@@ -105,7 +119,6 @@ class Splash:
             and size.columns >= MIN_COLUMNS
             and size.lines >= MIN_LINES
             and _speaks_unicode(self._stream)
-            and _speaks_escapes(self._stream)
         )
 
     def frame(self, tick: int, columns: int, lines: int) -> str:
@@ -121,10 +134,14 @@ class Splash:
     def start(self) -> None:
         """Start one animation thread and hold back output until :meth:`stop`.
 
-        Output is held back only once the thread runs: if it cannot start,
-        startup carries on without the animation and with its streams intact.
+        Output is held back only once the thread runs: if the terminal cannot
+        act on escapes or the thread cannot start, startup carries on without
+        the animation, with its streams and terminal intact.
         """
         if not self._enabled or self._thread is not None:
+            return
+        undo = _switch_on_escapes(self._stream)
+        if undo is None:
             return
         thread = threading.Thread(
             target=self._run, name="code-puppy-splash", daemon=True
@@ -132,7 +149,9 @@ class Splash:
         try:
             thread.start()
         except RuntimeError:  # "can't start new thread": no animation, that's all
+            undo()
             return
+        self._undo_escapes = undo
         self._thread = thread
         sys.stdout, sys.stderr = self._buffers
 
@@ -190,6 +209,8 @@ class Splash:
         try:
             self._leave()
         finally:
+            self._undo_escapes()
+            self._undo_escapes = _nothing
             if sys.stdout is self._buffers[0]:
                 sys.stdout = self._originals[0]
             if sys.stderr is self._buffers[1]:

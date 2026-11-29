@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
 import os
 import re
@@ -10,12 +11,20 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
 
 from code_puppy import colors
-from code_puppy.splash import LEAVE, SCENES, Splash
+from code_puppy.splash import (
+    LEAVE,
+    SCENES,
+    Splash,
+    _enable_windows_vt,
+    _nothing,
+    _switch_on_escapes,
+)
 from code_puppy.splash import __main__ as preview
 from code_puppy.splash.canvas import Canvas, ink
 from code_puppy.splash.scenes import CAPTION, caption
@@ -175,8 +184,13 @@ def test_start_holds_output_back_and_stop_replays_it(
 def test_a_thread_that_cannot_start_means_no_animation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Startup carries on, with its streams intact."""
+    """Startup carries on, with its streams and terminal intact."""
     out, err = attach(monkeypatch)
+    undone: list[bool] = []
+    monkeypatch.setattr(
+        "code_puppy.splash._switch_on_escapes",
+        lambda stream: lambda: undone.append(True),
+    )
 
     def refuse(self: threading.Thread) -> None:
         raise RuntimeError("can't start new thread")
@@ -187,8 +201,46 @@ def test_a_thread_that_cannot_start_means_no_animation(
 
     assert splash._thread is None
     assert sys.stdout is out and sys.stderr is err
+    assert undone == [True]
     splash.stop()
     assert out.getvalue() == ""
+    assert undone == [True]
+
+
+@pytest.mark.usefixtures("terminal")
+def test_a_terminal_that_cannot_act_on_escapes_gets_no_animation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out, err = attach(monkeypatch)
+    monkeypatch.setattr("code_puppy.splash._switch_on_escapes", lambda stream: None)
+    splash = Splash()
+    splash.start()
+
+    assert splash._thread is None
+    assert sys.stdout is out and sys.stderr is err
+    splash.stop()
+    assert out.getvalue() == ""
+
+
+@pytest.mark.usefixtures("terminal")
+def test_stop_puts_escape_handling_back_once_off_the_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Windows console is left in the mode the splash found it in."""
+    out, _ = attach(monkeypatch)
+    seen_on_undo: list[str] = []
+    monkeypatch.setattr(
+        "code_puppy.splash._switch_on_escapes",
+        lambda stream: lambda: seen_on_undo.append(out.getvalue()),
+    )
+    splash = Splash(scene=SCENES["sniff"])
+    splash.start()
+    assert seen_on_undo == []
+    splash.stop()
+    splash.stop()
+
+    assert len(seen_on_undo) == 1
+    assert seen_on_undo[0].endswith(LEAVE)
 
 
 @pytest.mark.usefixtures("terminal")
@@ -290,11 +342,8 @@ def test_a_failing_frame_hands_the_screen_back(
         ({"size": (45, 24)}, False),
         ({"size": (80, 21)}, False),
         ({"size": (46, 22)}, True),
-        # A Windows stream with no console behind it.
-        ({"platform": "win32"}, False),
-        ({"platform": "win32", "vt": True}, True),
-        ({"platform": "win32", "vt": False}, False),
-        ({"platform": "win32", "vt": OSError("not a console")}, False),
+        # Escape handling is asked for in `start`, not judged by platform.
+        ({"platform": "win32"}, True),
         ({"platform": "linux"}, True),
         # `PYTHONIOENCODING=ascii`, or a C locale: the glyphs cannot be written.
         ({"encoding": "ascii"}, False),
@@ -320,29 +369,148 @@ def test_the_splash_only_runs_on_a_capable_terminal(
         monkeypatch.setattr(shutil, "get_terminal_size", lambda: size)
     if "platform" in change:
         monkeypatch.setattr(sys, "platform", change["platform"])
-    if "vt" in change:
-        monkeypatch.setattr(FakeTerminal, "fileno", lambda self: 1, raising=False)
-        monkeypatch.setattr(
-            "code_puppy.splash._enable_windows_vt", lambda fd: _console(change["vt"])
-        )
 
     splash = Splash(enabled=bool(change.get("enabled", True)))
     assert splash._enabled is enabled
 
 
-def _console(answer: object) -> bool:
-    """A Windows console that grants, refuses, or fails to switch on escapes."""
-    if isinstance(answer, BaseException):
-        raise answer
-    return bool(answer)
+def test_posix_terminals_need_nothing_switched_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _switch_on_escapes(FakeTerminal()) is _nothing
+
+
+def test_a_windows_stream_with_no_console_gets_no_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``StringIO``'s ``fileno`` raises ``io.UnsupportedOperation``."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _switch_on_escapes(FakeTerminal()) is None
+
+
+def test_a_windows_stream_with_no_file_descriptor_gets_no_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream an embedding host swapped in, without even a ``fileno``."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _switch_on_escapes(object()) is None
+
+
+def test_windows_without_the_console_api_gets_no_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(FakeTerminal, "fileno", lambda self: 1)
+    monkeypatch.setitem(sys.modules, "msvcrt", None)  # `import msvcrt` fails
+    assert _switch_on_escapes(FakeTerminal()) is None
+
+
+class FakeKernel32:
+    """The console calls ``_enable_windows_vt`` makes, on a console in ``mode``.
+
+    ``mode=None`` is a handle that is no console.
+    """
+
+    HANDLE = 42
+
+    def __init__(self, mode: int | None, *, settable: bool) -> None:
+        self.mode = mode
+        self.settable = settable
+        self.set_to: list[int] = []
+
+    def GetConsoleMode(self, handle: int, mode: ctypes._CArgObject) -> int:  # noqa: N802
+        assert handle == self.HANDLE
+        if self.mode is None:
+            return 0
+        mode._obj.value = self.mode  # type: ignore[attr-defined]
+        return 1
+
+    def SetConsoleMode(self, handle: int, mode: int) -> int:  # noqa: N802
+        assert handle == self.HANDLE
+        self.set_to.append(mode)
+        return int(self.settable)
+
+
+def fake_console(
+    monkeypatch: pytest.MonkeyPatch, mode: int | None, *, settable: bool = True
+) -> FakeKernel32:
+    """Put a fake console behind file descriptor 1, on any OS."""
+    console = FakeKernel32(mode, settable=settable)
+    monkeypatch.setattr(
+        ctypes, "WinDLL", lambda name, use_last_error: console, raising=False
+    )
+    msvcrt = types.SimpleNamespace(get_osfhandle={1: FakeKernel32.HANDLE}.__getitem__)
+    monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)
+    return console
+
+
+def test_switching_escapes_on_keeps_the_other_mode_bits_and_can_undo_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    console = fake_console(monkeypatch, 0x3)
+    restore = _enable_windows_vt(1)
+    assert console.set_to == [0x7]
+
+    assert restore is not None
+    restore()
+    assert console.set_to == [0x7, 0x3]
+
+
+def test_a_console_with_escapes_already_on_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    console = fake_console(monkeypatch, 0x7)
+    assert _enable_windows_vt(1) is _nothing
+    assert console.set_to == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "settable"),
+    [(None, True), (0x3, False)],
+    ids=["no-console", "refused"],
+)
+def test_no_console_or_a_refusal_means_no_escapes(
+    monkeypatch: pytest.MonkeyPatch, mode: int | None, settable: bool
+) -> None:
+    console = fake_console(monkeypatch, mode, settable=settable)
+    assert _enable_windows_vt(1) is None
+    assert console.set_to == ([] if mode is None else [0x7])
+
+
+def _restore_console() -> None:
+    """What a console that switched escapes on hands back."""
+
+
+@pytest.mark.parametrize(
+    ("answer", "undo"),
+    [
+        (_restore_console, _restore_console),
+        (None, None),
+        (OSError("not a console"), None),
+    ],
+)
+def test_windows_asks_the_console_behind_the_stream(
+    monkeypatch: pytest.MonkeyPatch, answer: object, undo: object
+) -> None:
+    """The console grants (with a way back), refuses, or fails."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(FakeTerminal, "fileno", lambda self: 1)
+
+    def console(fd: int) -> object:
+        assert fd == 1
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("code_puppy.splash._enable_windows_vt", console)
+    assert _switch_on_escapes(FakeTerminal()) is undo
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs the Windows console API")
 def test_a_windows_file_that_is_no_console_gets_no_escapes(tmp_path: Path) -> None:
-    from code_puppy.splash import _enable_windows_vt
-
     with open(tmp_path / "log.txt", "w") as file:
-        assert _enable_windows_vt(file.fileno()) is False
+        assert _enable_windows_vt(file.fileno()) is None
 
 
 class RecordingSplash:
