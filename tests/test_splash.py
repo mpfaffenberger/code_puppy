@@ -412,9 +412,9 @@ def test_windows_without_the_console_api_gets_no_escapes(
 
 
 class FakeKernel32:
-    """The console calls ``_enable_windows_vt`` makes, on a console in ``mode``.
+    """Answers the console calls ``_enable_windows_vt`` makes.
 
-    ``mode=None`` is a handle that is no console.
+    ``mode`` is the console's mode bits, or None for a handle that is no console.
     """
 
     HANDLE = 42
@@ -498,14 +498,10 @@ def test_no_console_or_a_refusal_means_no_escapes(
     assert console.set_to == ([] if mode is None else [0x7])
 
 
-def _restore_console() -> None:
-    """What a console that switched escapes on hands back."""
-
-
 @pytest.mark.parametrize(
     ("answer", "undo"),
     [
-        (_restore_console, _restore_console),
+        (_nothing, _nothing),
         (None, None),
         (OSError("not a console"), None),
     ],
