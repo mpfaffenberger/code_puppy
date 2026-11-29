@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import io
 import os
@@ -191,6 +192,8 @@ def test_a_thread_that_cannot_start_means_no_animation(
         "code_puppy.splash._switch_on_escapes",
         lambda stream: lambda: undone.append(True),
     )
+    at_exit: list[object] = []
+    monkeypatch.setattr(atexit, "register", at_exit.append)
 
     def refuse(self: threading.Thread) -> None:
         raise RuntimeError("can't start new thread")
@@ -202,6 +205,7 @@ def test_a_thread_that_cannot_start_means_no_animation(
     assert splash._thread is None
     assert sys.stdout is out and sys.stderr is err
     assert undone == [True]
+    assert at_exit == []
     splash.stop()
     assert out.getvalue() == ""
     assert undone == [True]
@@ -223,24 +227,25 @@ def test_a_terminal_that_cannot_act_on_escapes_gets_no_animation(
 
 
 @pytest.mark.usefixtures("terminal")
-def test_stop_puts_escape_handling_back_once_off_the_screen(
+def test_escapes_stay_on_after_the_splash_and_go_back_at_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A Windows console is left in the mode the splash found it in."""
-    out, _ = attach(monkeypatch)
-    seen_on_undo: list[str] = []
-    monkeypatch.setattr(
-        "code_puppy.splash._switch_on_escapes",
-        lambda stream: lambda: seen_on_undo.append(out.getvalue()),
-    )
+    """The UI after the splash, and the output it replays, still get escapes."""
+    attach(monkeypatch)
+    undone: list[bool] = []
+
+    def undo() -> None:
+        undone.append(True)
+
+    monkeypatch.setattr("code_puppy.splash._switch_on_escapes", lambda stream: undo)
+    at_exit: list[object] = []
+    monkeypatch.setattr(atexit, "register", at_exit.append)
     splash = Splash(scene=SCENES["sniff"])
     splash.start()
-    assert seen_on_undo == []
-    splash.stop()
     splash.stop()
 
-    assert len(seen_on_undo) == 1
-    assert seen_on_undo[0].endswith(LEAVE)
+    assert undone == []
+    assert at_exit == [undo]
 
 
 @pytest.mark.usefixtures("terminal")
@@ -429,6 +434,8 @@ class FakeKernel32:
     def SetConsoleMode(self, handle: int, mode: int) -> int:  # noqa: N802
         assert handle == self.HANDLE
         self.set_to.append(mode)
+        if self.settable:
+            self.mode = mode
         return int(self.settable)
 
 
@@ -445,16 +452,29 @@ def fake_console(
     return console
 
 
-def test_switching_escapes_on_keeps_the_other_mode_bits_and_can_undo_it(
+def test_switching_escapes_on_and_off_keeps_every_other_mode_bit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     console = fake_console(monkeypatch, 0x3)
     restore = _enable_windows_vt(1)
     assert console.set_to == [0x7]
 
+    console.mode = 0x17  # The UI after the splash changed another bit.
     assert restore is not None
     restore()
-    assert console.set_to == [0x7, 0x3]
+    assert console.set_to == [0x7, 0x13]
+
+
+def test_switching_escapes_off_on_a_console_that_is_gone_does_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    console = fake_console(monkeypatch, 0x3)
+    restore = _enable_windows_vt(1)
+
+    console.mode = None
+    assert restore is not None
+    restore()
+    assert console.set_to == [0x7]
 
 
 def test_a_console_with_escapes_already_on_is_left_alone(

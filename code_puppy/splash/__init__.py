@@ -8,6 +8,7 @@ Each launch plays one of :data:`SCENES`, picked at random.
 
 from __future__ import annotations
 
+import atexit
 import codecs
 import contextlib
 import io
@@ -55,8 +56,8 @@ def _enable_windows_vt(fd: int) -> Callable[[], None] | None:
     """Switch on escape handling for the Windows console behind ``fd``.
 
     Windows 10 and later understand escapes once virtual terminal processing
-    is on; Windows Terminal turns it on by itself. Returns what puts the
-    console back as it was, or None if ``fd`` is not a console or it refuses.
+    is on; Windows Terminal turns it on by itself. Returns what switches it
+    off again, or None if ``fd`` is not a console or it refuses.
     """
     import ctypes
     import msvcrt
@@ -76,7 +77,11 @@ def _enable_windows_vt(fd: int) -> Callable[[], None] | None:
         return None
 
     def restore() -> None:
-        kernel32.SetConsoleMode(handle, original)
+        """Switch escapes off, keeping whatever else changed the mode since."""
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(
+                handle, mode.value & ~enable_virtual_terminal_processing
+            )
 
     return restore
 
@@ -107,8 +112,6 @@ class Splash:
         self._lock = threading.Lock()
         """Held for each write, so no frame can follow the one that leaves the screen."""
         self._thread: threading.Thread | None = None
-        self._undo_escapes: Callable[[], None] = _nothing
-        """Puts the terminal's escape handling back as :meth:`start` found it."""
         self._deep = truecolor()
         size = shutil.get_terminal_size()
         self._enabled = (
@@ -137,6 +140,9 @@ class Splash:
         Output is held back only once the thread runs: if the terminal cannot
         act on escapes or the thread cannot start, startup carries on without
         the animation, with its streams and terminal intact.
+
+        Escapes switched on stay on until exit, not just until :meth:`stop`:
+        whatever draws after the splash chose how to draw while they were on.
         """
         if not self._enabled or self._thread is not None:
             return
@@ -151,7 +157,7 @@ class Splash:
         except RuntimeError:  # "can't start new thread": no animation, that's all
             undo()
             return
-        self._undo_escapes = undo
+        atexit.register(undo)
         self._thread = thread
         sys.stdout, sys.stderr = self._buffers
 
@@ -209,8 +215,6 @@ class Splash:
         try:
             self._leave()
         finally:
-            self._undo_escapes()
-            self._undo_escapes = _nothing
             if sys.stdout is self._buffers[0]:
                 sys.stdout = self._originals[0]
             if sys.stderr is self._buffers[1]:
