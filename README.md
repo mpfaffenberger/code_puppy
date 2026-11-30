@@ -2,7 +2,7 @@
 
 ![Code Puppy Logo](code_puppy.png)
 
-**🐶✨The sassy AI code agent that makes IDEs look outdated ✨🐶**
+**🐶✨ The sassy AI code agent that makes IDEs look outdated ✨🐶**
 
 [![Version](https://img.shields.io/pypi/v/code-puppy?style=for-the-badge&logo=python&label=Version&color=purple)](https://pypi.org/project/code-puppy/)
 [![Python](https://img.shields.io/badge/Python-3.11--3.14-blue?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
