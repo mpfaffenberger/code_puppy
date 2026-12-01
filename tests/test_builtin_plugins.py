@@ -22,6 +22,8 @@ def test_every_shipped_declaration_names_a_plugin_class(
     assert [plugin.id for plugin in PUPPY_PLUGINS] == [
         "personality",
         "legacy_plugins",
+        "agents",
+        "universal_constructor",
         "claude_code",
     ]
     for plugin in PUPPY_PLUGINS:

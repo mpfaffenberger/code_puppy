@@ -42,6 +42,7 @@ SUPPORTED = frozenset(
         "post_tool_call",
         "run_shell_command",
         "register_tools",
+        "register_agents",
         "user_prompt_submit",
         "agent_run_start",
         "agent_run_end",
@@ -67,7 +68,6 @@ ACCEPTED = frozenset(
         # Every tool from `register_tools` is offered to the agent (deferred),
         # so there is no per-agent list for `register_agent_tools` to extend.
         "register_agent_tools",
-        "register_agents",
         "invoke_agent",
         "agent_exception",
         "edit_file",
