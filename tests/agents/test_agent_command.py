@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.capabilities import Capability, LocalWorkspace
+from pydantic_ai.capabilities import AbstractCapability, Capability, LocalWorkspace
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -22,6 +22,7 @@ from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import PluginHost, SessionStart
 from pydantic_ai_pax.plugins.loader import SessionPlugins
+from pydantic_ai_pax.runtime.session import WindowsWorkspace, supports_local_workspace
 from rich.console import Console
 
 from code_puppy import callbacks
@@ -60,6 +61,13 @@ def plugin(host_: PluginHost[Any], agent: str | None = None) -> Agents:
     return Agents(host_, AgentSettings(agent=agent))
 
 
+def workspace_cap(path: Path) -> AbstractCapability[Any]:
+    """LocalWorkspace on POSIX, WindowsWorkspace on Windows."""
+    if supports_local_workspace():
+        return LocalWorkspace(str(path))
+    return WindowsWorkspace(str(path))
+
+
 def main_agent(
     agents_inst: Agents,
     workspace: Path,
@@ -72,7 +80,7 @@ def main_agent(
         TestModel(call_tools=call_tools),
         deps_type=type(None),
         capabilities=[
-            LocalWorkspace(str(workspace)),
+            workspace_cap(workspace),
             Capability(toolsets=[tools]),
             *agents_inst.get_capabilities(),
         ],
@@ -269,7 +277,7 @@ def test_a_sub_agent_keeps_its_prompt_model_and_has_no_puppy_persona(
     result = specialist.agent.run_sync(
         "do work",
         model=model,
-        capabilities=[LocalWorkspace(str(project))],
+        capabilities=[workspace_cap(project)],
     )
     prompt = system_prompt(result)
     assert "You are a specialist." in prompt
@@ -340,7 +348,7 @@ async def test_delegated_sub_agent_executes_coding_tools_in_workspace(
 
     parent = Agent(
         FunctionModel(parent_model_fn),
-        capabilities=[LocalWorkspace(str(project)), sub_agents],
+        capabilities=[workspace_cap(project), sub_agents],
     )
     result = await parent.run("delegate")
     assert result.output == "all done"
@@ -398,7 +406,7 @@ async def test_agents_composes_with_coder_across_settings(
     agent = Agent(
         model,
         name="code-puppy",
-        capabilities=[LocalWorkspace(str(project)), *caps],
+        capabilities=[workspace_cap(project), *caps],
     )
     await agent.run("hello")
     assert model.last_model_request_parameters is not None

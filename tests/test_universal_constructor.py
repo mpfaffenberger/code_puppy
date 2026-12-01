@@ -89,7 +89,7 @@ def disabled() -> str:
 """,
     )
     _write_uc(tmp_path, "helper.py", "X = 1\n")
-    _write_uc(tmp_path, "<bad>.py", "TOOL_META = {'name': 'bad'}\ndef bad(): pass\n")
+    _write_uc(tmp_path, "bad-name.py", "TOOL_META = {'name': 'bad'}\ndef bad(): pass\n")
 
     found = {tool.wire_name: tool for tool in uc.discover(tmp_path)}
     assert set(found) == {"now", "realestate_score_listing", "search_duckduckgo"}
