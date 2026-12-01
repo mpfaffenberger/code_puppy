@@ -25,6 +25,8 @@ Plan and status: `docs/upgrade/code_puppy_1_0_rewrite_plan.md`.
 | `code_puppy/legacy_sessions.py` | 0.0.x sessions as an import source for `/resume` |
 | `code_puppy/builtin_plugins.py` | Plugin declarations Code Puppy ships |
 | `code_puppy/personality.py` | The `personality` plugin: the main agent's name, tone and opinions |
+| `code_puppy/agents/` | The `agents` plugin: the roster, 0.0.x JSON agents, `/agent`, delegation |
+| `code_puppy/universal_constructor.py` | The `universal_constructor` plugin: 0.0.x UC tools, loaded on demand |
 | `code_puppy/first_run.py` | First interactive launch: asks the puppy's and owner's names, once |
 | `code_puppy/compat/` | Bridge that runs 0.0.x plugins |
 | `code_puppy/callbacks.py`, `config.py`, `messaging/`, `i18n/`, `plugins/` | 0.0.x import paths, kept as thin facades |
@@ -100,8 +102,8 @@ revokes it.
 
 `code_puppy/callbacks.py` lists all 77 hook names in three tiers:
 
-- **Supported (15):** fire at the equivalent runtime moment.
-- **Accepted and removed (62):** register without error, never fire.
+- **Supported (16):** fire at the equivalent runtime moment.
+- **Accepted and removed (61):** register without error, never fire.
   `/puppy-plugins` shows which plugins rely on them.
 
 Tool hooks receive 0.0.x tool names (`agent_run_shell_command`, `create_file`);
@@ -112,5 +114,4 @@ renames a tool, or guards written against the old names stop matching.
 
 - **Windows:** the agent's commands run in PowerShell, not `sh` (the runtime's
   `WindowsWorkspace`). No interactive session with a real model has been run yet.
-- JSON agents, the `/agent` command and ports of the retired core plugins are
-  not built yet. See the plan.
+- Ports of the retired core plugins are not built yet. See the plan.
