@@ -61,16 +61,6 @@ _BUILTINS = (
             "with severity and a concrete fix."
         ),
     ),
-    AgentSpec(
-        name="pack-leader",
-        display_name="Pack Leader",
-        description="Breaks a job into pieces and hands each to another agent.",
-        system_prompt=(
-            "You are the pack leader. Break the job into pieces, delegate each "
-            "piece to the agent that fits, and assemble the results into one "
-            "answer for the owner."
-        ),
-    ),
 )
 
 BUILTIN_AGENTS: tuple[AgentSpec, ...] = _BUILTINS
