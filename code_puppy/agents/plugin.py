@@ -10,6 +10,9 @@ command lists are exactly the agents the model can delegate to:
   over the conversation. The switch is a switch of instructions and tools, not
   a second conversation: the history stays, so the new agent answers what was
   just asked. The next turn runs with the new agent's prompt and tools.
+* **``/agent pin``.** A model pinned to an agent is the model that agent runs
+  on, in the main conversation and when it is delegated to, whatever model the
+  conversation or the delegated task chose. ``/agent unpin`` gives it back.
 * **``delegate_task``.** The same definitions are handed to the harness's
   ``SubAgents`` capability, so the model can delegate to any of them.
 
@@ -19,12 +22,12 @@ its tools are the runtime's, narrowed to the tools it lists.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai.capabilities import AgentCapability
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
@@ -33,8 +36,9 @@ from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import Command, Plugin, PluginHost, SessionStart
 
 from code_puppy import messaging, universal_constructor
-from code_puppy.agents import builtins, picker, plugin_agents, spec as specs
+from code_puppy.agents import builtins, picker, pinning, plugin_agents, spec as specs
 from code_puppy.agents.definition import ActiveAgent, definition
+from code_puppy.agents.pinning import Pins, PinnedModel
 from code_puppy.agents.spec import AgentSpec
 
 PLUGIN_ID = "agents"
@@ -42,6 +46,15 @@ FACTORY = "code_puppy.agents.plugin:Agents"
 
 LIST_WORDS = frozenset({"list", "ls", "agents"})
 """Arguments that ask for the roster rather than for a switch."""
+
+PIN_WORDS = frozenset({"pin", "model"})
+"""Arguments that pin a model to the current agent."""
+
+UNPIN_WORDS = frozenset({"unpin", "free"})
+"""Arguments that take the current agent back to its own model."""
+
+_COMMAND_WORDS = LIST_WORDS | PIN_WORDS | UNPIN_WORDS
+"""What ``/agent`` completes besides agent names."""
 
 SUB_AGENTS_ID = "sub_agents"
 """The harness's own ``SubAgents`` id, so our roster composes with ``coder``'s."""
@@ -54,12 +67,15 @@ SEPARATE_DELEGATE_TOOL = "delegate_puppy_agent"
 
 
 class AgentSettings(BaseModel):
-    """The agent a conversation starts with."""
+    """The agent a conversation starts with, and the models pinned to agents."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     agent: str | None = None
     """The name chosen with ``/agent``; ``None`` means Code Puppy's own."""
+
+    pinned: dict[str, str] = Field(default_factory=dict)
+    """Agent name → the model ``/agent pin`` chose for it."""
 
 
 def roster(
@@ -100,14 +116,28 @@ def find(agents: Sequence[AgentSpec], name: str) -> AgentSpec | None:
 
 
 def listing(agents: Sequence[AgentSpec], current: AgentSpec) -> str:
-    """The roster as ``/agent`` shows it, the current agent marked."""
+    """The roster as ``/agent`` shows it, the current agent and its model marked."""
     width = max(len(agent.name) for agent in agents)
-    lines = [
-        f"{'*' if agent.name == current.name else ' '} {agent.name:<{width}}  "
-        f"{agent.display_name} - {agent.description}"
-        for agent in agents
-    ]
-    return "Agents (switch with /agent NAME):\n" + "\n".join(lines)
+    model_width = max((len(agent.model or "") + 3 for agent in agents), default=0)
+    lines = []
+    for agent in agents:
+        marker = "*" if agent.name == current.name else " "
+        pin = f"-> {agent.model}" if agent.model else ""
+        lines.append(
+            f"{marker} {agent.name:<{width}}  {pin:<{model_width}} "
+            f"{agent.display_name} - {agent.description}"
+        )
+    return (
+        "Agents (switch with /agent NAME, pin a model with /agent pin):\n"
+        + "\n".join(lines)
+    )
+
+
+def model_listing(models: Sequence[str], current: AgentSpec) -> str:
+    """The models ``/agent pin`` offers, for a terminal that cannot show the menu."""
+    pinned = f"Pinned to {current.model}." if current.model else "No pinned model."
+    offered = "\n".join(f"  {model}" for model in models) or "  (none saved yet)"
+    return f"{pinned} Pin one with /agent pin MODEL.\nModels on offer:\n{offered}"
 
 
 @dataclass(frozen=True)
@@ -176,10 +206,36 @@ class Agents(Plugin[AgentSettings, Any]):
         super().__init__(host, settings)
         self._active: str | None = settings.agent
         self._startup_warnings_shown = False
+        self._pinned = pinning.PinnedModel(
+            name=self._current_model,
+            resolve=host.resolve_model,
+            settings=host.model_settings,
+        )
+
+    def _roster(self) -> tuple[AgentSpec, ...]:
+        """Every agent available here, each with the model it runs on."""
+        return pinning.apply(roster(self.host.workspace), self._settings.pinned)
 
     def _current_agent(self) -> AgentSpec:
-        agents = roster(self.host.workspace)
+        agents = self._roster()
         return find(agents, self._active or "") or agents[0]
+
+    def _current_model(self) -> str | None:
+        """The model the active agent runs on: its pin, else the model it declares."""
+        return self._current_agent().model
+
+    def _model_of(self, agent_name: str) -> str | None:
+        """The model a named agent runs on now, so a fresh pin reaches delegates too."""
+        agent = next((a for a in self._roster() if a.name == agent_name), None)
+        return agent.model if agent is not None else None
+
+    def _pin_for(self, agent_name: str) -> PinnedModel:
+        """The pin that decides which model one delegated agent runs on."""
+        return PinnedModel(
+            name=lambda: self._model_of(agent_name),
+            resolve=self.host.resolve_model,
+            settings=self.host.model_settings,
+        )
 
     async def on_session_start(self, event: SessionStart) -> None:
         if not self._startup_warnings_shown:
@@ -188,9 +244,9 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def get_capabilities(self) -> Sequence[AgentCapability[Any]]:
         capabilities: list[AgentCapability[Any]] = [
-            ActiveAgent(current=self._current_agent),
+            ActiveAgent(current=self._current_agent, pinned=self._pinned),
         ]
-        delegation = self._delegation(roster(self.host.workspace))
+        delegation = self._delegation(self._roster())
         if delegation is not None:
             capabilities.append(delegation)
         return tuple(capabilities)
@@ -230,6 +286,7 @@ class Agents(Plugin[AgentSettings, Any]):
                     unrestricted_filesystem=delegation.unrestricted_filesystem,
                     repo_context=delegation.repo_context,
                     uc_toolset=uc_toolset,
+                    pinned=self._pin_for(agent.name),
                 ),
                 name=agent.name,
                 description=agent.description,
@@ -241,30 +298,102 @@ class Agents(Plugin[AgentSettings, Any]):
         return (
             Command(
                 name="agent",
-                description="Pick an agent from the menu, list them, or switch: /agent [NAME]",
+                description=(
+                    "Pick an agent from the menu, list them, switch, or pin a model: "
+                    "/agent [NAME|pin [MODEL]|unpin|list]"
+                ),
                 handler=self._agent_command,
                 during_turn=True,
-                complete=lambda args: (
-                    agent.name
-                    for agent in roster(self.host.workspace)
-                    if not args or agent.name.startswith(args[0])
-                ),
+                complete=self._complete,
             ),
         )
 
+    def _complete(self, args: list[str]) -> Iterator[str]:
+        """Complete an agent name, one of ``/agent``'s own words, or the model after ``pin``."""
+        if len(args) >= 2 and args[0].casefold() in PIN_WORDS:
+            partial = args[1].casefold()
+            yield from (
+                model
+                for model in self._models(self._current_agent())
+                if model.casefold().startswith(partial)
+            )
+            return
+        partial = args[0].casefold() if args else ""
+        yield from (word for word in sorted(_COMMAND_WORDS) if word.startswith(partial))
+        yield from (
+            agent.name
+            for agent in self._roster()
+            if agent.name.casefold().startswith(partial)
+        )
+
+    def _models(self, current: AgentSpec) -> tuple[str, ...]:
+        """The models ``/agent pin`` offers: the agent's own, the session's, the saved ones."""
+        try:
+            session = self.host.setting("model")
+        except KeyError:  # a host without Pax's settings, such as in a test
+            session = None
+        own = [m for m in (current.model, session) if isinstance(m, str) and m]
+        return tuple(dict.fromkeys([*own, *self._saved_models()]))
+
+    def _saved_models(self) -> list[str]:
+        """The models saved with ``/model``, or none when there is no settings store."""
+        if self.host.settings_database is None:
+            return []
+        try:
+            return SettingsStore(self.host.settings_database).models()
+        except Exception:  # noqa: BLE001 - an unreadable store must not break /agent
+            return []
+
     def _switch_to(self, agent: AgentSpec) -> str:
         self._active = agent.name
-        self._settings = AgentSettings(agent=agent.name)
+        self._settings = self._settings.model_copy(update={"agent": agent.name})
         self.host.save_settings(self._settings)
+        model = f" It runs on {agent.model}." if agent.model else ""
         return (
-            f"Switched to {agent.display_name} ({agent.name}). "
+            f"Switched to {agent.display_name} ({agent.name}).{model} "
             f"The next turn runs with its prompt and tools."
         )
 
+    def _pin_model(self, agent: AgentSpec, model: str) -> str:
+        """Save ``model`` as the model ``agent`` runs on."""
+        self._save_pins({**self._settings.pinned, agent.name: model})
+        return (
+            f"{agent.display_name} ({agent.name}) now runs on {model}, "
+            "whatever model the conversation uses."
+        )
+
+    def _unpin(self, agent: AgentSpec) -> str:
+        pins = dict(self._settings.pinned)
+        if pins.pop(agent.name, None) is None:
+            return f"{agent.display_name} ({agent.name}) has no pinned model."
+        self._save_pins(pins)
+        return f"Unpinned {agent.display_name} ({agent.name})."
+
+    def _save_pins(self, pins: Pins) -> None:
+        self._settings = self._settings.model_copy(update={"pinned": pins})
+        self.host.save_settings(self._settings)
+
+    async def _pin_command(self, rest: list[str], current: AgentSpec) -> str:
+        """``/agent pin [MODEL]``: pin a model to the current agent, or pick one."""
+        if rest:
+            return self._pin_model(current, " ".join(rest))
+        models = self._models(current)
+        if not self.host.console.is_terminal:
+            return model_listing(models, current)
+        chosen = await picker.pick_model(models, current.model)
+        if chosen is None:
+            return ""
+        return self._pin_model(current, chosen) if chosen else self._unpin(current)
+
     async def _agent_command(self, args: list[str]) -> str:
-        agents = roster(self.host.workspace)
+        agents = self._roster()
         current = self._current_agent()
-        if args and args[0].casefold() in LIST_WORDS:
+        word = args[0].casefold() if args else ""
+        if word in UNPIN_WORDS:
+            return self._unpin(current)
+        if word in PIN_WORDS:
+            return await self._pin_command(args[1:], current)
+        if word in LIST_WORDS:
             return listing(agents, current)
         if not args:
             if not self.host.console.is_terminal:

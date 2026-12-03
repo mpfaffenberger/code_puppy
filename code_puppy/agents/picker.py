@@ -1,4 +1,4 @@
-"""Interactive Termflow TUI picker for ``/agent``."""
+"""Interactive Termflow TUI pickers for ``/agent``: the roster, and the model to pin."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ from termflow.tui.menu import Menu
 from code_puppy.agents.spec import AgentSpec
 
 _PROMPT_PREVIEW_CHARS = 400
+
+UNPIN = ""
+"""The value of the pin picker's ``(unpin)`` row: choosing it clears the pin."""
 
 
 def agent_preview(spec: AgentSpec) -> str:
@@ -79,6 +82,50 @@ async def pick_agent(
 ) -> str | None:
     """Show the ``/agent`` TUI picker and return the chosen name, or ``None`` if cancelled."""
     menu = build_agent_picker(agents, current)
+    result = await run_worker(lambda: runners.run_list(menu))
+    if (
+        result.cancelled
+        or result.item is None
+        or not isinstance(result.item.value, str)
+    ):
+        return None
+    return result.item.value
+
+
+def model_items(models: Sequence[str]) -> list[MenuItem]:
+    """The rows of the pin picker: ``(unpin)`` first, then one row per model."""
+    return [
+        MenuItem(terminal_text("(unpin)"), value=UNPIN),
+        *(MenuItem(terminal_text(model), value=model) for model in models),
+    ]
+
+
+def build_model_picker(models: Sequence[str], current: str | None) -> Menu:
+    """Searchable Termflow menu of the models ``/agent pin`` offers.
+
+    ``(unpin)`` comes first, so clearing a pin costs one keystroke and no typing.
+    """
+    items = model_items(models)
+    values = [item.value for item in items]
+    initial = values.index(current) if current in values else 0
+    builder = (
+        MenuBuilder("Pin a model")
+        .style(markdown_style())
+        .items(items)
+        .initial_index(initial)
+        .list_width(40)
+    )
+    return slash_search(builder, footer="Enter pin - Esc close", key_source=menu_key)
+
+
+async def pick_model(
+    models: Sequence[str],
+    current: str | None,
+    *,
+    runners: Runners = TERMINAL,
+) -> str | None:
+    """Show the pin picker: the chosen model, ``""`` to unpin, or ``None`` if cancelled."""
+    menu = build_model_picker(models, current)
     result = await run_worker(lambda: runners.run_list(menu))
     if (
         result.cancelled

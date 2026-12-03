@@ -1,0 +1,354 @@
+"""``/agent pin``: the model pinned to an agent wins over the conversation's own.
+
+0.0.x let a model be pinned to an agent and ran that agent on it whatever the
+global model was. Pax sends a model chosen with ``/model`` with each run, which
+no capability can replace from ``get_model``, so the pin is applied in
+``before_model_request``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic_ai import Agent, RunContext
+from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models import Model, ModelRequestContext, ModelSettings
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
+from pydantic_ai_harness.sub_agents import SubAgents
+from pydantic_ai_pax.commands import Commands
+from pydantic_ai_pax.config import PluginSettings, Settings
+from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
+from pydantic_ai_pax.config.settings_store import SettingsStore
+from pydantic_ai_pax.plugins import PluginHost, SessionStart
+from pydantic_ai_pax.plugins.loader import SessionPlugins
+from pydantic_ai_pax.runtime.session import WindowsWorkspace, supports_local_workspace
+from rich.console import Console
+
+from code_puppy.agents import picker, pinning
+from code_puppy.agents import plugin as agents_plugin
+from code_puppy.agents.pinning import Resolver, SettingsFor
+from code_puppy.agents.plugin import AgentSettings, Agents, listing
+from code_puppy.agents.spec import AgentSpec
+from code_puppy.builtin_plugins import PUPPY_PLUGINS
+
+PIN = "openai:gpt-5"
+"""The model these tests pin to an agent."""
+
+
+def resolve_to(model: Model) -> Resolver:
+    """A ``host.resolve_model`` that hands ``model`` to whoever asks for ``PIN``."""
+
+    async def resolve(name: str) -> Model | str:
+        return model if name == PIN else name
+
+    return resolve
+
+
+def answering(name: str, calls: list[str]) -> FunctionModel:
+    """A model that records that it served the request, and answers with ``name``."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(name)
+        return ModelResponse(parts=[TextPart(f"from the {name}")])
+
+    return FunctionModel(respond)
+
+
+def settings_for(settings: ModelSettings | None) -> SettingsFor:
+    """A ``host.model_settings`` that gives the pinned model its own settings."""
+
+    def model_settings(name: str) -> ModelSettings | None:
+        return settings
+
+    return model_settings
+
+
+def host(
+    workspace: Path,
+    *,
+    resolve_model: Resolver | None = None,
+    model_settings: SettingsFor | None = None,
+    force_terminal: bool = False,
+) -> PluginHost[Any]:
+    return PluginHost(
+        name="agents",
+        console=Console(force_terminal=force_terminal),
+        settings={},
+        commands=Commands(),
+        workspace=lambda: workspace,
+        resolve_model=resolve_model,
+        model_settings=model_settings,
+    )
+
+
+def plugin(
+    host_: PluginHost[Any],
+    *,
+    agent: str | None = None,
+    pinned: dict[str, str] | None = None,
+) -> Agents:
+    return Agents(host_, AgentSettings(agent=agent, pinned=pinned or {}))
+
+
+def workspace_cap(path: Path) -> AbstractCapability[Any]:
+    """LocalWorkspace on POSIX, WindowsWorkspace on Windows."""
+    if supports_local_workspace():
+        return LocalWorkspace(str(path))
+    return WindowsWorkspace(str(path))
+
+
+def main_agent(
+    agents_inst: Agents, workspace: Path, conversation: Model
+) -> Agent[Any, str]:
+    """The main agent as pax builds it: the conversation's model plus our capabilities."""
+    return Agent(
+        conversation,
+        capabilities=[workspace_cap(workspace), *agents_inst.get_capabilities()],
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A repository whose own agents folder holds JSON agents."""
+    folder = tmp_path / "repo"
+    (folder / ".code_puppy" / "agents").mkdir(parents=True)
+    return folder
+
+
+def add_agent(project: Path, data: dict[str, object]) -> None:
+    path = project / ".code_puppy" / "agents" / f"{data['name']}.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_pin_becomes_the_model_the_agent_runs_on() -> None:
+    declared = AgentSpec(
+        name="declared",
+        display_name="Declared",
+        description="",
+        system_prompt="p",
+        model="anthropic:claude",
+    )
+    plain = AgentSpec(
+        name="plain", display_name="Plain", description="", system_prompt="p"
+    )
+    assert [agent.model for agent in pinning.apply((declared, plain), {})] == [
+        "anthropic:claude",
+        None,
+    ]
+    pinned = pinning.apply((declared, plain), {"declared": PIN, "plain": PIN})
+    assert [agent.model for agent in pinned] == [PIN, PIN]
+
+
+async def test_pinning_saves_the_model_for_the_agent_that_is_active(
+    project: Path,
+) -> None:
+    host_ = host(project)
+    inst = plugin(host_)
+    text = await inst._agent_command(["pin", PIN])
+    assert PIN in text
+    assert host_.settings(AgentSettings).pinned == {"code-puppy": PIN}
+    assert inst._current_agent().model == PIN
+
+
+async def test_switching_agents_keeps_the_pins(project: Path) -> None:
+    host_ = host(project)
+    inst = plugin(host_)
+    await inst._agent_command(["pin", PIN])
+    await inst._agent_command(["planning"])
+    saved = host_.settings(AgentSettings)
+    assert saved.agent == "planning"
+    assert saved.pinned == {"code-puppy": PIN}
+
+
+async def test_the_listing_shows_what_each_agent_runs_on(project: Path) -> None:
+    host_ = host(project)
+    inst = plugin(host_)
+    await inst._agent_command(["pin", PIN])
+    text = await inst._agent_command(["list"])
+    line = next(row for row in text.splitlines() if "code-puppy " in row)
+    assert f"-> {PIN}" in line
+    assert not line.startswith("  ")
+
+
+async def test_unpinning_gives_the_agent_back_to_the_conversation(
+    project: Path,
+) -> None:
+    host_ = host(project)
+    inst = plugin(host_)
+    await inst._agent_command(["pin", PIN])
+    text = await inst._agent_command(["unpin"])
+    assert "Unpinned" in text
+    assert host_.settings(AgentSettings).pinned == {}
+    assert inst._current_agent().model is None
+    assert "no pinned model" in await inst._agent_command(["unpin"])
+
+
+async def test_pinning_without_a_model_lists_the_models_offered(project: Path) -> None:
+    inst = plugin(host(project), pinned={"code-puppy": PIN})
+    text = await inst._agent_command(["pin"])
+    assert f"Pinned to {PIN}." in text
+    assert PIN in text
+
+
+async def test_the_pinned_model_serves_the_turn_over_the_chosen_model(
+    project: Path,
+) -> None:
+    """The run's own model is the conversation's; the pin still answers."""
+    served: list[str] = []
+    inst = plugin(
+        host(project, resolve_model=resolve_to(answering("pin", served))),
+        pinned={"code-puppy": PIN},
+    )
+    conversation = answering("conversation", served)
+    result = await main_agent(inst, project, conversation).run(
+        "hello", model=answering("chosen", served)
+    )
+    assert result.output == "from the pin"
+    assert served == ["pin"]
+
+
+async def test_the_pinned_model_gets_its_own_settings(project: Path) -> None:
+    """The conversation's model settings are another model's, so they are dropped."""
+    seen: list[ModelSettings | None] = []
+
+    @dataclass
+    class Recorder(AbstractCapability[Any]):
+        async def prepare_model_request(
+            self, ctx: RunContext[Any], request_context: ModelRequestContext
+        ) -> ModelRequestContext:
+            seen.append(request_context.model_settings)
+            return request_context
+
+    served: list[str] = []
+    inst = plugin(
+        host(
+            project,
+            resolve_model=resolve_to(answering("pin", served)),
+            model_settings=settings_for({"temperature": 0.1}),
+        ),
+        pinned={"code-puppy": PIN},
+    )
+    agent = Agent(
+        answering("conversation", served),
+        capabilities=[workspace_cap(project), *inst.get_capabilities(), Recorder()],
+    )
+    await agent.run("hello", model_settings={"temperature": 0.9})
+    assert seen == [{"temperature": 0.1}]
+
+
+async def test_a_model_that_cannot_be_resolved_leaves_the_turn_alone(
+    project: Path,
+) -> None:
+    """A pin naming a model this machine has no provider for is reported, not fatal."""
+
+    async def broken(name: str) -> Model | str:
+        raise RuntimeError("no provider for that")
+
+    served: list[str] = []
+    inst = plugin(host(project, resolve_model=broken), pinned={"code-puppy": PIN})
+    result = await main_agent(inst, project, answering("conversation", served)).run(
+        "hello", model=answering("chosen", served)
+    )
+    assert result.output == "from the chosen"
+    assert served == ["chosen"]
+
+
+async def test_a_delegated_agent_runs_on_its_pin_over_the_task_model(
+    project: Path,
+) -> None:
+    add_agent(project, {"name": "reader", "system_prompt": "Read files only."})
+    served: list[str] = []
+    inst = plugin(
+        host(project, resolve_model=resolve_to(answering("pin", served))),
+        pinned={"reader": PIN},
+    )
+    sub_agents = next(
+        (cap for cap in inst.get_capabilities() if isinstance(cap, SubAgents)), None
+    )
+    assert sub_agents is not None
+    reader = next(agent for agent in sub_agents.agents if agent.name == "reader")
+    result = await reader.agent.run(
+        "go",
+        model=TestModel(call_tools=[]),
+        capabilities=[workspace_cap(project)],
+    )
+    assert result.output == "from the pin"
+    assert served == ["pin"]
+
+
+def test_the_pin_picker_offers_unpin_first_then_the_models(project: Path) -> None:
+    items = picker.model_items([PIN, "anthropic:claude"])
+    assert [item.value for item in items] == [picker.UNPIN, PIN, "anthropic:claude"]
+    assert picker.build_model_picker([PIN], PIN) is not None
+
+
+async def test_a_pin_reaches_the_turn_through_the_loaded_plugin(
+    tmp_path: Path, project: Path
+) -> None:
+    """The whole way through: a stored pin, the loader's host, pax's own resolver."""
+    store = SettingsStore(tmp_path / "config.db")
+    # ``test`` is the runtime's own model, so pax resolves it without a provider.
+    store.save_plugin(
+        PluginSettings(
+            id=agents_plugin.PLUGIN_ID,
+            factory=agents_plugin.FACTORY,
+            settings={"pinned": {"code-puppy": "test"}},
+        ),
+        overwrite=False,
+    )
+    commands = Commands()
+    base_agent = Agent(TestModel(call_tools=[]), name="code-puppy")
+    shipped = (*STOCK_PLUGINS, *(p for p in PUPPY_PLUGINS if p.id != "claude_code"))
+    plugins = SessionPlugins(
+        store=store,
+        console=Console(record=True),
+        commands=commands,
+        session_start=lambda: SessionStart(agent=base_agent, settings=Settings()),
+        builtin=shipped,
+        workspace=lambda: project,
+    )
+    await plugins.load_all()
+
+    served: list[str] = []
+    agent = Agent(
+        answering("conversation", served),
+        name="code-puppy",
+        capabilities=[workspace_cap(project), *plugins.capabilities()],
+    )
+    result = await agent.run("hello")
+    assert result.output != "from the conversation"
+    assert served == []
+
+
+async def test_completion_offers_the_pin_words_and_the_models(project: Path) -> None:
+    inst = plugin(
+        host(
+            project,
+            resolve_model=resolve_to(TestModel()),
+            model_settings=settings_for(None),
+        ),
+        pinned={"code-puppy": PIN},
+    )
+    command = inst.get_commands()[0]
+    assert command.complete is not None
+    assert "pin" in list(command.complete([]))
+    assert PIN in list(command.complete(["pin", "openai"]))
+
+
+def test_the_pin_survives_a_round_trip_through_the_settings_model() -> None:
+    saved = AgentSettings(agent="planning", pinned={"reader": PIN})
+    assert AgentSettings.model_validate(saved.model_dump(mode="json")) == saved
+
+
+def test_a_listed_agent_without_a_model_says_nothing_extra() -> None:
+    spec = AgentSpec(
+        name="plain", display_name="Plain", description="", system_prompt="p"
+    )
+    assert "->" not in listing((spec,), spec)
+    assert agents_plugin.LIST_WORDS <= agents_plugin._COMMAND_WORDS
