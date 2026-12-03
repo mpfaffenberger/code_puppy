@@ -17,7 +17,6 @@ from typing import Any
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import AbstractCapability, Capability, Toolset
-from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai_harness.coder import Coder
@@ -68,7 +67,7 @@ class AllowedTools(AbstractCapability[Any]):
 
 @dataclass
 class ActiveAgent(AbstractCapability[Any]):
-    """Apply the currently selected agent's prompt, tools and model on every turn.
+    """Apply the currently selected agent's prompt and tools on every turn.
 
     Pax calls ``Plugin.get_capabilities()`` once at plugin load time, so reading
     the active agent dynamically here lets ``/agent NAME`` take effect on the
@@ -76,9 +75,6 @@ class ActiveAgent(AbstractCapability[Any]):
     """
 
     current: Callable[[], AgentSpec]
-
-    pinned: PinnedModel | None = None
-    """Sends the turn to the agent's own model, whatever the conversation uses."""
 
     def get_instructions(self) -> Callable[[RunContext[Any]], str]:
         return lambda _ctx: prompt_for(self.current())
@@ -95,13 +91,6 @@ class ActiveAgent(AbstractCapability[Any]):
             )
 
         return toolset.filtered(allows)
-
-    async def before_model_request(
-        self, ctx: RunContext[Any], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        if self.pinned is None:
-            return request_context
-        return await self.pinned.before_model_request(ctx, request_context)
 
 
 def definition(

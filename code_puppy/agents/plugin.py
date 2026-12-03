@@ -133,11 +133,16 @@ def listing(agents: Sequence[AgentSpec], current: AgentSpec) -> str:
     )
 
 
-def model_listing(models: Sequence[str], current: AgentSpec) -> str:
+def model_listing(models: Sequence[str], current: AgentSpec, pin: str | None) -> str:
     """The models ``/agent pin`` offers, for a terminal that cannot show the menu."""
-    pinned = f"Pinned to {current.model}." if current.model else "No pinned model."
+    if pin:
+        head = f"Pinned to {pin}."
+    elif current.model:
+        head = f"No pinned model; this agent declares {current.model}."
+    else:
+        head = "No pinned model."
     offered = "\n".join(f"  {model}" for model in models) or "  (none saved yet)"
-    return f"{pinned} Pin one with /agent pin MODEL.\nModels on offer:\n{offered}"
+    return f"{head} Pin one with /agent pin MODEL.\nModels on offer:\n{offered}"
 
 
 @dataclass(frozen=True)
@@ -226,7 +231,7 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def _model_of(self, agent_name: str) -> str | None:
         """The model a named agent runs on now, so a fresh pin reaches delegates too."""
-        agent = next((a for a in self._roster() if a.name == agent_name), None)
+        agent = find(self._roster(), agent_name)
         return agent.model if agent is not None else None
 
     def _pin_for(self, agent_name: str) -> PinnedModel:
@@ -244,9 +249,12 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def get_capabilities(self) -> Sequence[AgentCapability[Any]]:
         capabilities: list[AgentCapability[Any]] = [
-            ActiveAgent(current=self._current_agent, pinned=self._pinned),
+            ActiveAgent(current=self._current_agent),
+            self._pinned,
         ]
-        delegation = self._delegation(self._roster())
+        # Delegates start on the models their agents declare; a pin, which can
+        # change at any time and may not resolve here, reaches them per request.
+        delegation = self._delegation(roster(self.host.workspace))
         if delegation is not None:
             capabilities.append(delegation)
         return tuple(capabilities)
@@ -378,9 +386,10 @@ class Agents(Plugin[AgentSettings, Any]):
         if rest:
             return self._pin_model(current, " ".join(rest))
         models = self._models(current)
+        pin = self._settings.pinned.get(current.name)
         if not self.host.console.is_terminal:
-            return model_listing(models, current)
-        chosen = await picker.pick_model(models, current.model)
+            return model_listing(models, current, pin)
+        chosen = await picker.pick_model(models, pin or current.model)
         if chosen is None:
             return ""
         return self._pin_model(current, chosen) if chosen else self._unpin(current)

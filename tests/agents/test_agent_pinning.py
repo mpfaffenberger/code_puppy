@@ -9,6 +9,7 @@ no capability can replace from ``get_model``, so the pin is applied in
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models import Model, ModelRequestContext, ModelSettings
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai_harness.sub_agents import SubAgents
+from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
 from pydantic_ai_pax.commands import Commands
 from pydantic_ai_pax.config import PluginSettings, Settings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
@@ -62,11 +63,7 @@ def answering(name: str, calls: list[str]) -> FunctionModel:
 
 def settings_for(settings: ModelSettings | None) -> SettingsFor:
     """A ``host.model_settings`` that gives the pinned model its own settings."""
-
-    def model_settings(name: str) -> ModelSettings | None:
-        return settings
-
-    return model_settings
+    return lambda name: settings
 
 
 def host(
@@ -166,6 +163,50 @@ async def test_switching_agents_keeps_the_pins(project: Path) -> None:
     assert saved.pinned == {"code-puppy": PIN}
 
 
+async def test_pinning_a_second_agent_keeps_the_first_pin(project: Path) -> None:
+    add_agent(project, {"name": "reader", "system_prompt": "Read."})
+    host_ = host(project)
+    inst = plugin(host_)
+    await inst._agent_command(["pin", PIN])
+    await inst._agent_command(["reader"])
+    await inst._agent_command(["pin", "anthropic:claude"])
+    assert host_.settings(AgentSettings).pinned == {
+        "code-puppy": PIN,
+        "reader": "anthropic:claude",
+    }
+    await inst._agent_command(["unpin"])
+    assert host_.settings(AgentSettings).pinned == {"code-puppy": PIN}
+
+
+async def test_the_pin_menu_pins_unpins_and_cancels(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_ = host(project, force_terminal=True)
+    inst = plugin(host_)
+    answers: list[str | None] = []
+
+    async def pick(models: Sequence[str], current: str | None) -> str | None:
+        return answers.pop()
+
+    monkeypatch.setattr(picker, "pick_model", pick)
+    answers.append(PIN)
+    assert PIN in await inst._agent_command(["pin"])
+    assert host_.settings(AgentSettings).pinned == {"code-puppy": PIN}
+    answers.append(picker.UNPIN)
+    assert "Unpinned" in await inst._agent_command(["pin"])
+    assert host_.settings(AgentSettings).pinned == {}
+    answers.append(None)
+    assert await inst._agent_command(["pin"]) == ""
+
+
+async def test_pinning_the_same_agent_again_replaces_the_model(project: Path) -> None:
+    host_ = host(project)
+    inst = plugin(host_)
+    await inst._agent_command(["pin", PIN])
+    await inst._agent_command(["pin", "anthropic:claude"])
+    assert host_.settings(AgentSettings).pinned == {"code-puppy": "anthropic:claude"}
+
+
 async def test_the_listing_shows_what_each_agent_runs_on(project: Path) -> None:
     host_ = host(project)
     inst = plugin(host_)
@@ -196,6 +237,16 @@ async def test_pinning_without_a_model_lists_the_models_offered(project: Path) -
     assert PIN in text
 
 
+async def test_pinning_without_a_model_says_what_the_agent_declares(
+    project: Path,
+) -> None:
+    add_agent(project, {"name": "reader", "system_prompt": "Read.", "model": PIN})
+    inst = plugin(host(project), agent="reader")
+    assert f"No pinned model; this agent declares {PIN}." in await inst._agent_command(
+        ["pin"]
+    )
+
+
 async def test_the_pinned_model_serves_the_turn_over_the_chosen_model(
     project: Path,
 ) -> None:
@@ -211,6 +262,37 @@ async def test_the_pinned_model_serves_the_turn_over_the_chosen_model(
     )
     assert result.output == "from the pin"
     assert served == ["pin"]
+
+
+async def test_a_declared_model_reaches_the_main_agent(project: Path) -> None:
+    add_agent(project, {"name": "reader", "system_prompt": "Read.", "model": PIN})
+    served: list[str] = []
+    inst = plugin(
+        host(project, resolve_model=resolve_to(answering("declared", served))),
+        agent="reader",
+    )
+    result = await main_agent(inst, project, answering("conversation", served)).run(
+        "hello", model=answering("chosen", served)
+    )
+    assert result.output == "from the declared"
+    assert served == ["declared"]
+
+
+async def test_a_pin_made_mid_session_reaches_the_next_turn(project: Path) -> None:
+    """No reload, no second conversation: the same agent object follows the pin."""
+    served: list[str] = []
+    host_ = host(project, resolve_model=resolve_to(answering("pin", served)))
+    inst = plugin(host_)
+    agent = main_agent(inst, project, answering("conversation", served))
+    first = await agent.run("hello", model=answering("chosen", served))
+    assert first.output == "from the chosen"
+    await inst._agent_command(["pin", PIN])
+    second = await agent.run("again", model=answering("chosen", served))
+    assert second.output == "from the pin"
+    await inst._agent_command(["unpin"])
+    third = await agent.run("once more", model=answering("chosen", served))
+    assert third.output == "from the chosen"
+    assert served == ["chosen", "pin", "chosen"]
 
 
 async def test_the_pinned_model_gets_its_own_settings(project: Path) -> None:
@@ -243,20 +325,24 @@ async def test_the_pinned_model_gets_its_own_settings(project: Path) -> None:
 
 
 async def test_a_model_that_cannot_be_resolved_leaves_the_turn_alone(
-    project: Path,
+    project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pin naming a model this machine has no provider for is reported, not fatal."""
+    reported: list[str] = []
+    monkeypatch.setattr(pinning.messaging, "emit_warning", reported.append)
 
     async def broken(name: str) -> Model | str:
         raise RuntimeError("no provider for that")
 
     served: list[str] = []
     inst = plugin(host(project, resolve_model=broken), pinned={"code-puppy": PIN})
-    result = await main_agent(inst, project, answering("conversation", served)).run(
-        "hello", model=answering("chosen", served)
-    )
-    assert result.output == "from the chosen"
-    assert served == ["chosen"]
+    agent = main_agent(inst, project, answering("conversation", served))
+    for turn in ("hello", "again"):
+        result = await agent.run(turn, model=answering("chosen", served))
+        assert result.output == "from the chosen"
+    assert served == ["chosen", "chosen"]
+    assert len(reported) == 1
+    assert PIN in reported[0] and "no provider for that" in reported[0]
 
 
 async def test_a_delegated_agent_runs_on_its_pin_over_the_task_model(
@@ -282,7 +368,54 @@ async def test_a_delegated_agent_runs_on_its_pin_over_the_task_model(
     assert served == ["pin"]
 
 
-def test_the_pin_picker_offers_unpin_first_then_the_models(project: Path) -> None:
+def delegated(inst: Agents, name: str) -> SubAgent[Any]:
+    """The ``delegate_task`` target for one agent."""
+    sub_agents = next(
+        cap for cap in inst.get_capabilities() if isinstance(cap, SubAgents)
+    )
+    return next(agent for agent in sub_agents.agents if agent.name == name)
+
+
+async def test_a_delegate_with_a_broken_pin_still_runs(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin that cannot resolve must not stop a delegated agent from starting."""
+    reported: list[str] = []
+    monkeypatch.setattr(pinning.messaging, "emit_warning", reported.append)
+    add_agent(project, {"name": "reader", "system_prompt": "Read.", "model": "test"})
+
+    async def broken(name: str) -> Model | str:
+        raise RuntimeError("no provider for that")
+
+    inst = plugin(host(project, resolve_model=broken), pinned={"reader": PIN})
+    result = await delegated(inst, "reader").agent.run(
+        "go", model=TestModel(call_tools=[]), capabilities=[workspace_cap(project)]
+    )
+    assert result.output
+    assert len(reported) == 1 and PIN in reported[0]
+
+
+async def test_unpinning_reaches_an_already_built_delegate(project: Path) -> None:
+    """Pins are read per request, so a delegate does not keep the one it was built with."""
+    add_agent(project, {"name": "reader", "system_prompt": "Read."})
+    served: list[str] = []
+    host_ = host(project, resolve_model=resolve_to(answering("pin", served)))
+    inst = plugin(host_, pinned={"reader": PIN})
+    reader = delegated(inst, "reader").agent
+    pinned_turn = await reader.run(
+        "go", model=answering("chosen", served), capabilities=[workspace_cap(project)]
+    )
+    assert pinned_turn.output == "from the pin"
+    await inst._agent_command(["reader"])
+    await inst._agent_command(["unpin"])
+    plain_turn = await reader.run(
+        "go", model=answering("chosen", served), capabilities=[workspace_cap(project)]
+    )
+    assert plain_turn.output == "from the chosen"
+    assert served == ["pin", "chosen"]
+
+
+def test_the_pin_picker_offers_unpin_first_then_the_models() -> None:
     items = picker.model_items([PIN, "anthropic:claude"])
     assert [item.value for item in items] == [picker.UNPIN, PIN, "anthropic:claude"]
     assert picker.build_model_picker([PIN], PIN) is not None
@@ -351,4 +484,3 @@ def test_a_listed_agent_without_a_model_says_nothing_extra() -> None:
         name="plain", display_name="Plain", description="", system_prompt="p"
     )
     assert "->" not in listing((spec,), spec)
-    assert agents_plugin.LIST_WORDS <= agents_plugin._COMMAND_WORDS

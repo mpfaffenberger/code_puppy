@@ -74,14 +74,8 @@ def build_agent_picker(agents: Sequence[AgentSpec], current: AgentSpec) -> Menu:
     return slash_search(builder, footer="Enter switch - Esc close", key_source=menu_key)
 
 
-async def pick_agent(
-    agents: Sequence[AgentSpec],
-    current: AgentSpec,
-    *,
-    runners: Runners = TERMINAL,
-) -> str | None:
-    """Show the ``/agent`` TUI picker and return the chosen name, or ``None`` if cancelled."""
-    menu = build_agent_picker(agents, current)
+async def _pick(menu: Menu, runners: Runners) -> str | None:
+    """Run a menu and return the chosen string value, or ``None`` if cancelled."""
     result = await run_worker(lambda: runners.run_list(menu))
     if (
         result.cancelled
@@ -90,6 +84,16 @@ async def pick_agent(
     ):
         return None
     return result.item.value
+
+
+async def pick_agent(
+    agents: Sequence[AgentSpec],
+    current: AgentSpec,
+    *,
+    runners: Runners = TERMINAL,
+) -> str | None:
+    """Show the ``/agent`` TUI picker and return the chosen name, or ``None`` if cancelled."""
+    return await _pick(build_agent_picker(agents, current), runners)
 
 
 def model_items(models: Sequence[str]) -> list[MenuItem]:
@@ -105,14 +109,11 @@ def build_model_picker(models: Sequence[str], current: str | None) -> Menu:
 
     ``(unpin)`` comes first, so clearing a pin costs one keystroke and no typing.
     """
-    items = model_items(models)
-    values = [item.value for item in items]
-    initial = values.index(current) if current in values else 0
     builder = (
         MenuBuilder("Pin a model")
         .style(markdown_style())
-        .items(items)
-        .initial_index(initial)
+        .items(model_items(models))
+        .initial_index(models.index(current) + 1 if current in models else 0)
         .list_width(40)
     )
     return slash_search(builder, footer="Enter pin - Esc close", key_source=menu_key)
@@ -125,12 +126,4 @@ async def pick_model(
     runners: Runners = TERMINAL,
 ) -> str | None:
     """Show the pin picker: the chosen model, ``""`` to unpin, or ``None`` if cancelled."""
-    menu = build_model_picker(models, current)
-    result = await run_worker(lambda: runners.run_list(menu))
-    if (
-        result.cancelled
-        or result.item is None
-        or not isinstance(result.item.value, str)
-    ):
-        return None
-    return result.item.value
+    return await _pick(build_model_picker(models, current), runners)

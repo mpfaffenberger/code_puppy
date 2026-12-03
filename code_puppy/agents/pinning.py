@@ -91,8 +91,7 @@ class PinnedModel(AbstractCapability[Any]):
         if cached is not None:
             return cached
         try:
-            resolved = await self.resolve(name)
-            model = infer_model(resolved) if isinstance(resolved, str) else resolved
+            model = infer_model(await self.resolve(name))
         except Exception as exc:  # noqa: BLE001 - a bad pin is reported, not raised
             self._report(name, exc)
             return None
@@ -116,5 +115,5 @@ class PinnedModel(AbstractCapability[Any]):
         self._reported.add(name)
         messaging.emit_warning(
             f"Cannot use the model pinned to this agent ({name}): {exc}. "
-            "The conversation's own model runs this turn."
+            "This request runs on the model already chosen for it."
         )
