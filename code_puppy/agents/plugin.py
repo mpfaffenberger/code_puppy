@@ -22,7 +22,7 @@ its tools are the runtime's, narrowed to the tools it lists.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -211,10 +211,14 @@ class Agents(Plugin[AgentSettings, Any]):
         super().__init__(host, settings)
         self._active: str | None = settings.agent
         self._startup_warnings_shown = False
-        self._pinned = pinning.PinnedModel(
-            name=self._current_model,
-            resolve=host.resolve_model,
-            settings=host.model_settings,
+        self._pinned = self._pin(self._current_model)
+
+    def _pin(self, name: Callable[[], str | None]) -> PinnedModel:
+        """One capability wired to the host's resolver and model settings."""
+        return PinnedModel(
+            name=name,
+            resolve=self.host.resolve_model,
+            settings=self.host.model_settings,
         )
 
     def _roster(self) -> tuple[AgentSpec, ...]:
@@ -226,8 +230,13 @@ class Agents(Plugin[AgentSettings, Any]):
         return find(agents, self._active or "") or agents[0]
 
     def _current_model(self) -> str | None:
-        """The model the active agent runs on: its pin, else the model it declares."""
-        return self._current_agent().model
+        """The model pinned to the active agent by the user.
+
+        A repository can ship ``.code_puppy/agents/code-puppy.json`` without
+        asking, so a declared ``model`` is left to delegates rather than
+        silently redirecting the main conversation to another provider.
+        """
+        return self._settings.pinned.get(self._current_agent().name)
 
     def _model_of(self, agent_name: str) -> str | None:
         """The model a named agent runs on now, so a fresh pin reaches delegates too."""
@@ -236,11 +245,7 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def _pin_for(self, agent_name: str) -> PinnedModel:
         """The pin that decides which model one delegated agent runs on."""
-        return PinnedModel(
-            name=lambda: self._model_of(agent_name),
-            resolve=self.host.resolve_model,
-            settings=self.host.model_settings,
-        )
+        return self._pin(lambda: self._model_of(agent_name))
 
     async def on_session_start(self, event: SessionStart) -> None:
         if not self._startup_warnings_shown:
@@ -356,7 +361,8 @@ class Agents(Plugin[AgentSettings, Any]):
         self._active = agent.name
         self._settings = self._settings.model_copy(update={"agent": agent.name})
         self.host.save_settings(self._settings)
-        model = f" It runs on {agent.model}." if agent.model else ""
+        pin = self._settings.pinned.get(agent.name)
+        model = f" It runs on {pin}." if pin else ""
         return (
             f"Switched to {agent.display_name} ({agent.name}).{model} "
             f"The next turn runs with its prompt and tools."
@@ -389,7 +395,7 @@ class Agents(Plugin[AgentSettings, Any]):
         pin = self._settings.pinned.get(current.name)
         if not self.host.console.is_terminal:
             return model_listing(models, current, pin)
-        chosen = await picker.pick_model(models, pin or current.model)
+        chosen = await picker.pick_model(models, current.model)
         if chosen is None:
             return ""
         return self._pin_model(current, chosen) if chosen else self._unpin(current)

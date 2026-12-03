@@ -4,9 +4,10 @@ A delegated sub-agent is a real ``pydantic_ai`` agent: it runs in the parent's
 workspace with its own instructions, model, and ``Coder`` tools narrowed by
 ``AllowedTools`` to the tools the agent lists.
 
-For the main agent, ``ActiveAgent`` resolves the currently selected agent on
-each turn so ``/agent NAME`` takes effect immediately without reloading the
-plugin, model included.
+For the main agent, ``ActiveAgent`` resolves the currently selected agent's
+prompt and tools on each turn, and ``pinning.PinnedModel`` beside it swaps in
+that agent's model, so ``/agent NAME`` takes effect immediately without
+reloading the plugin.
 """
 
 from __future__ import annotations

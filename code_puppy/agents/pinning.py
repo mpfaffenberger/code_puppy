@@ -100,11 +100,9 @@ class PinnedModel(AbstractCapability[Any]):
 
     def _settings_for(self, name: str) -> ModelSettings | None:
         """The pinned model's own settings, or none when the runtime cannot say."""
-        read = self.settings
-        if read is None:
-            return None
+        assert self.settings is not None
         try:
-            return read(name)
+            return self.settings(name)
         except Exception:  # noqa: BLE001 - settings are a nicety, not the pin
             return None
 

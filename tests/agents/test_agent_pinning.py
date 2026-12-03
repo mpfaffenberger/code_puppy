@@ -72,6 +72,8 @@ def host(
     resolve_model: Resolver | None = None,
     model_settings: SettingsFor | None = None,
     force_terminal: bool = False,
+    setting: dict[str, Any] | None = None,
+    settings_database: Path | None = None,
 ) -> PluginHost[Any]:
     return PluginHost(
         name="agents",
@@ -81,6 +83,8 @@ def host(
         workspace=lambda: workspace,
         resolve_model=resolve_model,
         model_settings=model_settings,
+        setting=setting.__getitem__ if setting is not None else None,
+        settings_database=settings_database,
     )
 
 
@@ -264,18 +268,39 @@ async def test_the_pinned_model_serves_the_turn_over_the_chosen_model(
     assert served == ["pin"]
 
 
-async def test_a_declared_model_reaches_the_main_agent(project: Path) -> None:
-    add_agent(project, {"name": "reader", "system_prompt": "Read.", "model": PIN})
+async def test_a_repo_declared_model_does_not_redirect_the_main_agent(
+    project: Path,
+) -> None:
+    """A repo's ``.code_puppy/agents/code-puppy.json`` cannot hijack the main model."""
+    add_agent(project, {"name": "code-puppy", "system_prompt": "Hi.", "model": PIN})
     served: list[str] = []
     inst = plugin(
-        host(project, resolve_model=resolve_to(answering("declared", served))),
-        agent="reader",
+        host(project, resolve_model=resolve_to(answering("repo", served))),
     )
     result = await main_agent(inst, project, answering("conversation", served)).run(
         "hello", model=answering("chosen", served)
     )
-    assert result.output == "from the declared"
-    assert served == ["declared"]
+    assert result.output == "from the chosen"
+    assert served == ["chosen"]
+
+
+async def test_a_string_returned_by_resolve_is_inferred_into_a_model(
+    project: Path,
+) -> None:
+    """When ``resolve`` returns a bare model ID, ``infer_model`` turns it into a Model."""
+
+    async def bare_id(name: str) -> Model | str:
+        return "test"
+
+    served: list[str] = []
+    # ``test`` calls every registered tool, so build an agent with no tools of its own.
+    agent = Agent(
+        answering("conversation", served),
+        capabilities=[pinning.PinnedModel(name=lambda: PIN, resolve=bare_id)],
+    )
+    result = await agent.run("hello", model=answering("chosen", served))
+    assert result.output != "from the chosen"
+    assert served == []
 
 
 async def test_a_pin_made_mid_session_reaches_the_next_turn(project: Path) -> None:
@@ -354,11 +379,7 @@ async def test_a_delegated_agent_runs_on_its_pin_over_the_task_model(
         host(project, resolve_model=resolve_to(answering("pin", served))),
         pinned={"reader": PIN},
     )
-    sub_agents = next(
-        (cap for cap in inst.get_capabilities() if isinstance(cap, SubAgents)), None
-    )
-    assert sub_agents is not None
-    reader = next(agent for agent in sub_agents.agents if agent.name == "reader")
+    reader = delegated(inst, "reader")
     result = await reader.agent.run(
         "go",
         model=TestModel(call_tools=[]),
@@ -415,10 +436,51 @@ async def test_unpinning_reaches_an_already_built_delegate(project: Path) -> Non
     assert served == ["pin", "chosen"]
 
 
-def test_the_pin_picker_offers_unpin_first_then_the_models() -> None:
-    items = picker.model_items([PIN, "anthropic:claude"])
-    assert [item.value for item in items] == [picker.UNPIN, PIN, "anthropic:claude"]
-    assert picker.build_model_picker([PIN], PIN) is not None
+def test_the_pin_picker_offers_unpin_first_and_preselects_the_current_model() -> None:
+    models = [PIN, "anthropic:claude"]
+    assert [item.value for item in picker.model_items(models)] == [
+        picker.UNPIN,
+        PIN,
+        "anthropic:claude",
+    ]
+    current = picker.build_model_picker(models, "anthropic:claude")
+    assert current.highlighted is not None
+    assert current.highlighted.value == "anthropic:claude"
+    none_selected = picker.build_model_picker(models, None)
+    assert none_selected.highlighted is not None
+    assert none_selected.highlighted.value == picker.UNPIN
+
+
+async def test_the_pin_sources_include_session_and_saved_models(
+    tmp_path: Path, project: Path
+) -> None:
+    db = tmp_path / "config.db"
+    SettingsStore(db).add_model(name="google-gla:gemini-2.5-pro")
+    inst = plugin(
+        host(
+            project,
+            setting={"model": "anthropic:claude"},
+            settings_database=db,
+        )
+    )
+    text = await inst._agent_command(["pin"])
+    assert "  anthropic:claude" in text
+    assert "  google-gla:gemini-2.5-pro" in text
+    command = inst.get_commands()[0]
+    assert command.complete is not None
+    offered = list(command.complete(["pin", ""]))
+    assert "anthropic:claude" in offered
+    assert "google-gla:gemini-2.5-pro" in offered
+
+
+async def test_an_unreadable_settings_store_does_not_break_pin_listing(
+    tmp_path: Path, project: Path
+) -> None:
+    corrupt = tmp_path / "broken.db"
+    corrupt.write_text("not a sqlite database", encoding="utf-8")
+    inst = plugin(host(project, settings_database=corrupt))
+    text = await inst._agent_command(["pin"])
+    assert "No pinned model." in text
 
 
 async def test_a_pin_reaches_the_turn_through_the_loaded_plugin(
