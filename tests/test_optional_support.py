@@ -29,7 +29,7 @@ def required_extras() -> set[str]:
 
 
 def _covered_extras(requested: set[str]) -> set[str]:
-    """Every pax extra satisfied by ``requested`` (expanding ``all`` from metadata)."""
+    """Every pax extra ``all`` names, plus the ones asked for directly."""
     covered = set(requested)
     if "all" not in requested:
         return covered
@@ -37,12 +37,8 @@ def _covered_extras(requested: set[str]) -> set[str]:
         req = Requirement(raw)
         if req.marker is None or not req.marker.evaluate({"extra": "all"}):
             continue
-        # ``all`` bundles the cloud sandbox extras (via harness) and model
-        # provider extras (via slim). Mark every extra whose requirements are
-        # included in ``all``.
+        # Mark the extras ``all`` pulls in through harness and slim requirements.
         covered.update(req.extras)
-    # Also include pax extras whose own Requires-Dist entries are a subset of
-    # the extras ``all`` already pulls.
     return covered
 
 

@@ -52,7 +52,7 @@ PIN_WORDS = frozenset({"pin", "model"})
 """Arguments that pin a model to the current agent."""
 
 UNPIN_WORDS = frozenset({"unpin", "free"})
-"""Arguments that take the current agent back to its own model."""
+"""Arguments that give the current agent back to the conversation's model."""
 
 _COMMAND_WORDS = LIST_WORDS | PIN_WORDS | UNPIN_WORDS
 """What ``/agent`` completes besides agent names."""
@@ -116,16 +116,28 @@ def find(agents: Sequence[AgentSpec], name: str) -> AgentSpec | None:
     return None
 
 
-def listing(agents: Sequence[AgentSpec], current: AgentSpec) -> str:
-    """The roster as ``/agent`` shows it, the current agent and its model marked."""
+def listing(
+    agents: Sequence[AgentSpec],
+    current: AgentSpec,
+    pins: Pins | None = None,
+) -> str:
+    """The roster as ``/agent`` shows it, the current agent and pins marked."""
     width = max(len(agent.name) for agent in agents)
-    model_width = max((len(agent.model or "") + 3 for agent in agents), default=0)
+
+    def _model_tag(agent: AgentSpec) -> str:
+        if not agent.model:
+            return ""
+        if pins is not None and agent.name not in pins:
+            return f"({agent.model})"
+        return f"-> {agent.model}"
+
+    tags = [_model_tag(agent) for agent in agents]
+    model_width = max((len(tag) for tag in tags), default=0)
     lines = []
-    for agent in agents:
+    for agent, tag in zip(agents, tags, strict=True):
         marker = "*" if agent.name == current.name else " "
-        pin = f"-> {agent.model}" if agent.model else ""
         lines.append(
-            f"{marker} {agent.name:<{width}}  {pin:<{model_width}} "
+            f"{marker} {agent.name:<{width}}  {tag:<{model_width}} "
             f"{agent.display_name} - {agent.description}"
         )
     return (
@@ -441,10 +453,9 @@ class Agents(Plugin[AgentSettings, Any]):
         """``/agent pin [MODEL]``: pin a model to the current agent, or pick one."""
         if rest:
             return self._pin_model(current, " ".join(rest))
-        models = self._models(current)
         pin = self._settings.pinned.get(current.name)
         if not self.host.console.is_terminal:
-            return model_listing(models, current, pin)
+            return model_listing(self._models(current), current, pin)
         return await self._pick_model_for(current)
 
     async def _browse_agents(self) -> str:
@@ -478,12 +489,14 @@ class Agents(Plugin[AgentSettings, Any]):
         if word in PIN_WORDS:
             return await self._pin_command(args[1:], current)
         if word in LIST_WORDS:
-            return listing(agents, current)
+            return listing(agents, current, self._settings.pinned)
         if not args:
             if not self.host.console.is_terminal:
-                return listing(agents, current)
+                return listing(agents, current, self._settings.pinned)
             return await self._browse_agents()
         agent = find(agents, " ".join(args))
         if agent is None:
-            return f"No agent called {' '.join(args)!r}.\n\n" + listing(agents, current)
+            return f"No agent called {' '.join(args)!r}.\n\n" + listing(
+                agents, current, self._settings.pinned
+            )
         return self._switch_to(agent)

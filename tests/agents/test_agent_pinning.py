@@ -217,8 +217,7 @@ async def test_pinning_the_same_agent_again_replaces_the_model(project: Path) ->
 
 
 async def test_the_listing_shows_what_each_agent_runs_on(project: Path) -> None:
-    host_ = host(project)
-    inst = plugin(host_)
+    inst = plugin(host(project))
     await inst._agent_command(["pin", PIN])
     text = await inst._agent_command(["list"])
     line = next(row for row in text.splitlines() if "code-puppy " in row)
@@ -311,8 +310,7 @@ async def test_a_string_returned_by_resolve_is_inferred_into_a_model(
 async def test_a_pin_made_mid_session_reaches_the_next_turn(project: Path) -> None:
     """No reload, no second conversation: the same agent object follows the pin."""
     served: list[str] = []
-    host_ = host(project, resolve_model=resolve_to(answering("pin", served)))
-    inst = plugin(host_)
+    inst = plugin(host(project, resolve_model=resolve_to(answering("pin", served))))
     agent = main_agent(inst, project, answering("conversation", served))
     first = await agent.run("hello", model=answering("chosen", served))
     assert first.output == "from the chosen"
@@ -502,13 +500,12 @@ async def test_a_pin_reaches_the_turn_through_the_loaded_plugin(
         ),
         overwrite=False,
     )
-    commands = Commands()
     base_agent = Agent(TestModel(call_tools=[]), name="code-puppy")
     shipped = (*STOCK_PLUGINS, *(p for p in PUPPY_PLUGINS if p.id != "claude_code"))
     plugins = SessionPlugins(
         store=store,
         console=Console(record=True),
-        commands=commands,
+        commands=Commands(),
         session_start=lambda: SessionStart(agent=base_agent, settings=Settings()),
         builtin=shipped,
         workspace=lambda: project,

@@ -6,8 +6,8 @@ workspace with its own instructions, model, and ``Coder`` tools narrowed by
 
 For the main agent, ``ActiveAgent`` resolves the currently selected agent's
 prompt and tools on each turn, and ``pinning.PinnedModel`` beside it swaps in
-that agent's model, so ``/agent NAME`` takes effect immediately without
-reloading the plugin.
+any model the user pinned to that agent, so ``/agent NAME`` takes effect
+immediately without reloading the plugin.
 """
 
 from __future__ import annotations

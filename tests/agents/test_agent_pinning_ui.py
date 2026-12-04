@@ -3,25 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic_ai import RunContext
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
 from pydantic_ai.messages import AgentStreamEvent
-from pydantic_ai.models import Model, ModelSettings
+from pydantic_ai.models import Model, ModelRequestContext, ModelSettings
 from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
 from pydantic_ai_pax.commands import Commands
 from pydantic_ai_pax.plugins import PluginHost
 from pydantic_ai_pax.runtime.session import WindowsWorkspace, supports_local_workspace
+from pydantic_ai_pax.ui.menus.field_menu import Runners
 from rich.console import Console
+from termflow.tui import MenuItem
+from termflow.tui.menu import MenuResult
 
+from code_puppy import messaging
 from code_puppy.agents import picker
 from code_puppy.agents import plugin as agents_plugin
 from code_puppy.agents.pinning import Resolver, SettingsFor
-from code_puppy.agents.plugin import AgentSettings, Agents
+from code_puppy.agents.plugin import AgentSettings, Agents, listing
 from code_puppy.agents.spec import AgentSpec
 
 PIN = "vllm:deepseek-v4.1-flash"
@@ -208,10 +213,22 @@ async def test_pinning_and_unpinning_syncs_already_built_delegate_models(
     assert child.agent.model is None
 
 
+@dataclass
+class _SettingsRecorder(AbstractCapability[Any]):
+    seen: list[ModelSettings | None]
+
+    async def prepare_model_request(
+        self, ctx: RunContext[Any], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        self.seen.append(request_context.model_settings)
+        return request_context
+
+
 async def test_a_broken_delegate_pin_falls_back_to_the_conversation_model(
     project: Path,
 ) -> None:
     fallback_model = _NamedModel(GLOBAL)
+    seen_settings: list[ModelSettings | None] = []
 
     async def resolve(name: str) -> Model | str:
         if name == GLOBAL:
@@ -219,7 +236,14 @@ async def test_a_broken_delegate_pin_falls_back_to_the_conversation_model(
         raise RuntimeError(f"provider down for {name}")
 
     inst = _plugin(
-        _host(project, resolve_model=resolve, setting={"model": GLOBAL}),
+        _host(
+            project,
+            resolve_model=resolve,
+            model_settings=lambda name: (
+                {"temperature": 0.9} if name == "vllm:missing" else None
+            ),
+            setting={"model": GLOBAL},
+        ),
         pinned={"code-puppy": "vllm:missing"},
     )
     child = _delegate(inst, "code-puppy")
@@ -235,8 +259,186 @@ async def test_a_broken_delegate_pin_falls_back_to_the_conversation_model(
     result = await child.agent.run(
         "meep",
         model=None,
-        capabilities=[_workspace_cap(project)],
+        capabilities=[_workspace_cap(project), _SettingsRecorder(seen_settings)],
         event_stream_handler=handler,
     )
     assert result.output == f"from {GLOBAL}"
     assert stream_models == {GLOBAL}
+    # The unresolvable pin's settings must not leak onto the fallback model.
+    assert len(seen_settings) == 1
+    assert "temperature" not in (seen_settings[0] or {})
+
+
+async def test_a_broken_main_agent_pin_does_not_leak_settings_and_warns_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(messaging, "emit_warning", warnings.append)
+    seen_settings: list[ModelSettings | None] = []
+
+    async def broken(name: str) -> Model | str:
+        raise RuntimeError(f"no provider for {name}")
+
+    inst = _plugin(
+        _host(
+            project,
+            resolve_model=broken,
+            model_settings=lambda name: {"temperature": 0.9},
+        ),
+        pinned={"code-puppy": "vllm:missing"},
+    )
+    agent = Agent(
+        _NamedModel(GLOBAL),
+        name="code-puppy",
+        capabilities=[
+            _workspace_cap(project),
+            *inst.get_capabilities(),
+            _SettingsRecorder(seen_settings),
+        ],
+    )
+    chosen = _NamedModel("chosen")
+    first = await agent.run("one", model=chosen)
+    second = await agent.run("two", model=chosen)
+    assert first.output == "from chosen"
+    assert second.output == "from chosen"
+    assert seen_settings == [None, None]
+    assert len(warnings) == 1
+    assert "vllm:missing" in warnings[0]
+
+
+async def test_a_raising_model_settings_lookup_falls_back_to_none(
+    project: Path,
+) -> None:
+    seen_settings: list[ModelSettings | None] = []
+    pinned_model = _NamedModel("deepseek-v4.1-flash")
+
+    async def resolve(name: str) -> Model | str:
+        return pinned_model
+
+    def boom(name: str) -> ModelSettings | None:
+        raise RuntimeError("settings db unavailable")
+
+    inst = _plugin(
+        _host(project, resolve_model=resolve, model_settings=boom),
+        pinned={"code-puppy": PIN},
+    )
+    agent = Agent(
+        _NamedModel(GLOBAL),
+        name="code-puppy",
+        capabilities=[
+            _workspace_cap(project),
+            *inst.get_capabilities(),
+            _SettingsRecorder(seen_settings),
+        ],
+    )
+    result = await agent.run("hello", model=_NamedModel("chosen"))
+    assert result.output == "from deepseek-v4.1-flash"
+    assert seen_settings == [None]
+
+
+async def test_switching_between_pinned_agents_changes_the_served_model(
+    project: Path,
+) -> None:
+    model_a = _NamedModel("pin-a")
+    model_b = _NamedModel("pin-b")
+
+    async def resolve(name: str) -> Model | str:
+        return model_a if name == PIN else model_b
+
+    inst = _plugin(
+        _host(project, resolve_model=resolve),
+        pinned={"code-puppy": PIN, "planning": "anthropic:claude"},
+    )
+    agent = Agent(
+        _NamedModel(GLOBAL),
+        name="code-puppy",
+        capabilities=[_workspace_cap(project), *inst.get_capabilities()],
+    )
+    first = await agent.run("turn 1", model=_NamedModel("chosen"))
+    await inst._agent_command(["planning"])
+    second = await agent.run("turn 2", model=_NamedModel("chosen"))
+    assert first.output == "from pin-a"
+    assert second.output == "from pin-b"
+
+
+async def test_pinning_and_unpinning_one_agent_preserves_other_agents_pins(
+    project: Path,
+) -> None:
+    host_ = _host(project)
+    inst = _plugin(host_)
+    await inst._agent_command(["pin", PIN])
+    await inst._agent_command(["planning"])
+    await inst._agent_command(["pin", "anthropic:claude"])
+    assert host_.settings(AgentSettings).pinned == {
+        "code-puppy": PIN,
+        "planning": "anthropic:claude",
+    }
+    await inst._agent_command(["unpin"])
+    assert host_.settings(AgentSettings).pinned == {"code-puppy": PIN}
+
+
+def test_listing_distinguishes_declared_models_from_pins() -> None:
+    declared = AgentSpec(
+        name="reader",
+        display_name="Reader",
+        description="Reads.",
+        system_prompt="Read.",
+        model="openai:gpt-5",
+    )
+    pinned = AgentSpec(
+        name="writer",
+        display_name="Writer",
+        description="Writes.",
+        system_prompt="Write.",
+        model=PIN,
+    )
+    text = listing((declared, pinned), declared, pins={"writer": PIN})
+    reader_line = next(r for r in text.splitlines() if "reader" in r)
+    writer_line = next(r for r in text.splitlines() if "writer" in r)
+    assert "(openai:gpt-5)" in reader_line
+    assert "-> openai:gpt-5" not in reader_line
+    assert f"-> {PIN}" in writer_line
+
+
+async def test_picker_runner_preserves_unpin_vs_cancel_and_pin_agent(
+    project: Path,
+) -> None:
+    def _runner_returning(result: MenuResult) -> Runners:
+        return Runners(run_list=lambda _menu: result)
+
+    assert (
+        await picker.pick_model(
+            [PIN],
+            PIN,
+            runners=_runner_returning(
+                MenuResult(item=MenuItem("(unpin)", value=picker.UNPIN))
+            ),
+        )
+        == ""
+    )
+    assert (
+        await picker.pick_model(
+            [PIN],
+            PIN,
+            runners=_runner_returning(MenuResult(cancelled=True)),
+        )
+        is None
+    )
+    assert (
+        await picker.pick_model(
+            [PIN],
+            None,
+            runners=_runner_returning(MenuResult(item=MenuItem(PIN, value=PIN))),
+        )
+        == PIN
+    )
+
+    agents = agents_plugin.roster(project)
+    pin_result = MenuResult(
+        item=MenuItem("Planning", value=picker.PinAgent("planning"))
+    )
+    assert await picker.pick_agent(
+        agents,
+        agents[0],
+        runners=_runner_returning(pin_result),
+    ) == picker.PinAgent("planning")

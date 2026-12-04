@@ -7,9 +7,9 @@ A ``before_model_request`` hook may still replace the model a request is sent
 to, so that is where a pin is applied: it wins over the conversation's model,
 over a model chosen for a delegated task, and over the agent's own default.
 
-``apply`` folds a pin into the agent's ``model``, so the roster, the picker,
-``delegate_task`` and the main agent all read one value: the model the agent
-runs on, pinned first and declared second.
+``apply`` folds a pin into the agent's ``model`` for the roster, the picker,
+and ``delegate_task`` (pinned first, declared second); the main conversation
+reads user-saved pins only, so a repo's agent file cannot redirect it.
 """
 
 from __future__ import annotations
@@ -79,6 +79,9 @@ class PinnedModel(AbstractCapability[Any]):
     _reported: set[str] = field(
         default_factory=set, init=False, compare=False, repr=False
     )
+    _resolved_name: str | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
 
     async def resolve_model_id(
         self, ctx: ModelResolutionContext[Any], *, model_id: str
@@ -94,7 +97,9 @@ class PinnedModel(AbstractCapability[Any]):
             return None
         model = await self._model(model_id)
         if model is not None:
+            self._resolved_name = model_id
             return model
+        self._resolved_name = None
         if self.fallback is None:
             return None
         fallback_name = self.fallback()
@@ -103,10 +108,17 @@ class PinnedModel(AbstractCapability[Any]):
         return await self._model(fallback_name)
 
     def get_model_settings(self) -> Callable[[RunContext[Any]], ModelSettings | None]:
-        """Supply the pinned model's own settings when it is the run's model."""
+        """Supply the pinned model's own settings only when the pin resolved."""
         if self.settings is None:
             return lambda _ctx: None
-        return lambda _ctx: self._settings_for(name) if (name := self.name()) else None
+
+        def _for_resolved(_ctx: RunContext[Any]) -> ModelSettings | None:
+            name = self.name()
+            if not name or name != self._resolved_name:
+                return None
+            return self._settings_for(name)
+
+        return _for_resolved
 
     async def before_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext
@@ -116,7 +128,9 @@ class PinnedModel(AbstractCapability[Any]):
             return request_context
         model = await self._model(name)
         if model is None:
+            self._resolved_name = None
             return request_context
+        self._resolved_name = name
         swapped = replace(request_context, model=model, model_id=name)
         if self.settings is None:
             return swapped
