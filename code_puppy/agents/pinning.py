@@ -19,7 +19,13 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.models import Model, ModelRequestContext, ModelSettings, infer_model
+from pydantic_ai.models import (
+    Model,
+    ModelRequestContext,
+    ModelResolutionContext,
+    ModelSettings,
+    infer_model,
+)
 from pydantic_ai.tools import RunContext
 
 from code_puppy import messaging
@@ -64,12 +70,43 @@ class PinnedModel(AbstractCapability[Any]):
     settings: SettingsFor | None = None
     """The pinned model's own settings; ``None`` leaves the runtime's to apply."""
 
+    fallback: Callable[[], str | None] | None = None
+    """Conversation model ID used when a delegate's pinned ``agent.model`` fails to resolve."""
+
     _models: dict[str, Model] = field(
         default_factory=dict, init=False, compare=False, repr=False
     )
     _reported: set[str] = field(
         default_factory=set, init=False, compare=False, repr=False
     )
+
+    async def resolve_model_id(
+        self, ctx: ModelResolutionContext[Any], *, model_id: str
+    ) -> Model | None:
+        """Resolve a delegate's pinned ``agent.model`` before the run starts.
+
+        Resolving here sets ``ctx.model`` to the pinned model for the whole
+        delegate run, so the task progress UI reports the pinned model instead
+        of the parent's. When a pin cannot resolve, fall back to the
+        conversation's model rather than failing the run.
+        """
+        if model_id != self.name():
+            return None
+        model = await self._model(model_id)
+        if model is not None:
+            return model
+        if self.fallback is None:
+            return None
+        fallback_name = self.fallback()
+        if not fallback_name or fallback_name == model_id:
+            return None
+        return await self._model(fallback_name)
+
+    def get_model_settings(self) -> Callable[[RunContext[Any]], ModelSettings | None]:
+        """Supply the pinned model's own settings when it is the run's model."""
+        if self.settings is None:
+            return lambda _ctx: None
+        return lambda _ctx: self._settings_for(name) if (name := self.name()) else None
 
     async def before_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext

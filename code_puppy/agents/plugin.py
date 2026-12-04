@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import Agent
 from pydantic_ai.capabilities import AgentCapability
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
@@ -212,14 +213,29 @@ class Agents(Plugin[AgentSettings, Any]):
         self._active: str | None = settings.agent
         self._startup_warnings_shown = False
         self._pinned = self._pin(self._current_model)
+        self._delegate_agents: dict[str, Agent[Any, str]] = {}
 
-    def _pin(self, name: Callable[[], str | None]) -> PinnedModel:
+    def _pin(
+        self,
+        name: Callable[[], str | None],
+        *,
+        fallback: Callable[[], str | None] | None = None,
+    ) -> PinnedModel:
         """One capability wired to the host's resolver and model settings."""
         return PinnedModel(
             name=name,
             resolve=self.host.resolve_model,
             settings=self.host.model_settings,
+            fallback=fallback,
         )
+
+    def _session_model(self) -> str | None:
+        """The conversation's ``/model`` setting, or ``None`` if unavailable."""
+        try:
+            session = self.host.setting("model")
+        except KeyError:  # a host without Pax's settings, such as in a test
+            return None
+        return session if isinstance(session, str) and session else None
 
     def _roster(self) -> tuple[AgentSpec, ...]:
         """Every agent available here, each with the model it runs on."""
@@ -245,7 +261,25 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def _pin_for(self, agent_name: str) -> PinnedModel:
         """The pin that decides which model one delegated agent runs on."""
-        return self._pin(lambda: self._model_of(agent_name))
+        return self._pin(
+            lambda: self._model_of(agent_name),
+            fallback=self._session_model,
+        )
+
+    def _sync_delegate_models(self) -> None:
+        """Keep each built delegate's ``.model`` in sync with its effective model.
+
+        ``SubAgents`` inherits the parent's model whenever a delegate's
+        ``.model`` is ``None`` and displays ``ctx.model.model_name`` in the
+        delegation progress line. Mirroring the pin onto ``delegate.model`` lets
+        ``PinnedModel.resolve_model_id`` resolve it up front so the UI shows the
+        pinned model, while ``None`` restores parent inheritance after unpin.
+        """
+        if not self._delegate_agents:
+            return
+        by_name = {agent.name: agent.model for agent in self._roster()}
+        for name, agent in self._delegate_agents.items():
+            agent.model = by_name.get(name)
 
     async def on_session_start(self, event: SessionStart) -> None:
         if not self._startup_warnings_shown:
@@ -257,9 +291,10 @@ class Agents(Plugin[AgentSettings, Any]):
             ActiveAgent(current=self._current_agent),
             self._pinned,
         ]
-        # Delegates start on the models their agents declare; a pin, which can
-        # change at any time and may not resolve here, reaches them per request.
-        delegation = self._delegation(roster(self.host.workspace))
+        # Build delegates with their effective model (pin first, declared second)
+        # so SubAgents resolves the pin up front and displays its real name;
+        # _sync_delegate_models keeps them updated after /agent pin or unpin.
+        delegation = self._delegation(self._roster())
         if delegation is not None:
             capabilities.append(delegation)
         return tuple(capabilities)
@@ -292,20 +327,25 @@ class Agents(Plugin[AgentSettings, Any]):
     ) -> tuple[SubAgent[Any], ...]:
         """Every agent as a ``delegate_task`` target, with coding tools and no persona."""
         uc_toolset = universal_constructor.build_toolset()
-        return tuple(
-            SubAgent(
-                definition(
-                    agent,
-                    unrestricted_filesystem=delegation.unrestricted_filesystem,
-                    repo_context=delegation.repo_context,
-                    uc_toolset=uc_toolset,
-                    pinned=self._pin_for(agent.name),
-                ),
-                name=agent.name,
-                description=agent.description,
+        self._delegate_agents = {}
+        built: list[SubAgent[Any]] = []
+        for agent in agents:
+            built_agent = definition(
+                agent,
+                unrestricted_filesystem=delegation.unrestricted_filesystem,
+                repo_context=delegation.repo_context,
+                uc_toolset=uc_toolset,
+                pinned=self._pin_for(agent.name),
             )
-            for agent in agents
-        )
+            self._delegate_agents[agent.name] = built_agent
+            built.append(
+                SubAgent(
+                    built_agent,
+                    name=agent.name,
+                    description=agent.description,
+                )
+            )
+        return tuple(built)
 
     def get_commands(self) -> Sequence[Command]:
         return (
@@ -341,11 +381,8 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def _models(self, current: AgentSpec) -> tuple[str, ...]:
         """The models ``/agent pin`` offers: the agent's own, the session's, the saved ones."""
-        try:
-            session = self.host.setting("model")
-        except KeyError:  # a host without Pax's settings, such as in a test
-            session = None
-        own = [m for m in (current.model, session) if isinstance(m, str) and m]
+        session = self._session_model()
+        own = [m for m in (current.model, session) if m]
         return tuple(dict.fromkeys([*own, *self._saved_models()]))
 
     def _saved_models(self) -> list[str]:
@@ -386,6 +423,19 @@ class Agents(Plugin[AgentSettings, Any]):
     def _save_pins(self, pins: Pins) -> None:
         self._settings = self._settings.model_copy(update={"pinned": pins})
         self.host.save_settings(self._settings)
+        self._sync_delegate_models()
+
+    async def _pick_model_for(self, target: AgentSpec) -> str:
+        """Open the model picker for ``target`` and apply the chosen pin or unpin."""
+        models = self._models(target)
+        chosen = await picker.pick_model(
+            models,
+            target.model,
+            title=f"Pin a model for {target.display_name} ({target.name})",
+        )
+        if chosen is None:
+            return ""
+        return self._pin_model(target, chosen) if chosen else self._unpin(target)
 
     async def _pin_command(self, rest: list[str], current: AgentSpec) -> str:
         """``/agent pin [MODEL]``: pin a model to the current agent, or pick one."""
@@ -395,10 +445,29 @@ class Agents(Plugin[AgentSettings, Any]):
         pin = self._settings.pinned.get(current.name)
         if not self.host.console.is_terminal:
             return model_listing(models, current, pin)
-        chosen = await picker.pick_model(models, current.model)
-        if chosen is None:
-            return ""
-        return self._pin_model(current, chosen) if chosen else self._unpin(current)
+        return await self._pick_model_for(current)
+
+    async def _browse_agents(self) -> str:
+        """Show the ``/agent`` picker, looping back after ``p`` pins a model."""
+        highlight: str | None = None
+        messages: list[str] = []
+        while True:
+            agents = self._roster()
+            current = self._current_agent()
+            choice = await picker.pick_agent(agents, current, highlight=highlight)
+            if isinstance(choice, picker.PinAgent):
+                target = find(agents, choice.name)
+                if target is not None:
+                    note = await self._pick_model_for(target)
+                    if note:
+                        messages.append(note)
+                highlight = choice.name
+                continue
+            if isinstance(choice, str):
+                picked = find(agents, choice)
+                if picked is not None and picked.name != current.name:
+                    messages.append(self._switch_to(picked))
+            return "\n".join(messages)
 
     async def _agent_command(self, args: list[str]) -> str:
         agents = self._roster()
@@ -413,15 +482,7 @@ class Agents(Plugin[AgentSettings, Any]):
         if not args:
             if not self.host.console.is_terminal:
                 return listing(agents, current)
-            chosen_name = await picker.pick_agent(agents, current)
-            if chosen_name is None:
-                return ""
-            picked = find(agents, chosen_name)
-            if picked is None:
-                return ""
-            if picked.name == current.name:
-                return ""
-            return self._switch_to(picked)
+            return await self._browse_agents()
         agent = find(agents, " ".join(args))
         if agent is None:
             return f"No agent called {' '.join(args)!r}.\n\n" + listing(agents, current)

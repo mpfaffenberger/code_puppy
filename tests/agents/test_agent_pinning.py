@@ -189,7 +189,12 @@ async def test_the_pin_menu_pins_unpins_and_cancels(
     inst = plugin(host_)
     answers: list[str | None] = []
 
-    async def pick(models: Sequence[str], current: str | None) -> str | None:
+    async def pick(
+        models: Sequence[str],
+        current: str | None,
+        *,
+        title: str = "Pin a model",
+    ) -> str | None:
         return answers.pop()
 
     monkeypatch.setattr(picker, "pick_model", pick)
