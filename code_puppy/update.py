@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from anyio import CancelScope, run_process, to_thread
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic_ai_pax.cli.self_update import (
     MANIFEST,
@@ -186,18 +187,24 @@ def latest(
     return found if commit is None else f"{found}@{commit}"
 
 
-def _pax_extras() -> tuple[str, ...]:
-    """Extras Code Puppy requires of ``pydantic-ai-pax``, read from installed metadata."""
-    try:
-        requires = metadata.requires(DISTRIBUTION) or []
-    except metadata.PackageNotFoundError:
-        return ()
-    extras: set[str] = set()
-    for raw in requires:
-        requirement = Requirement(raw)
-        if requirement.name == PAX_DISTRIBUTION:
-            extras |= requirement.extras
-    return tuple(sorted(extras))
+def _pax_extras(version: str) -> tuple[str, ...]:
+    """Read the target release's dependencies, not those of the running build."""
+    import httpx
+
+    url = f"https://pypi.org/pypi/{DISTRIBUTION}/{Version(version)}/json"
+    info = httpx.get(url, timeout=TIMEOUT).raise_for_status().json()["info"]
+    requirements = map(Requirement, info.get("requires_dist") or ())
+    return tuple(
+        sorted(
+            {
+                extra
+                for req in requirements
+                if canonicalize_name(req.name) == PAX_DISTRIBUTION
+                for extra in req.extras
+                if req.marker is None or req.marker.evaluate()
+            }
+        )
+    )
 
 
 def _bleeding_overrides(commit: str, *, pax_extras: Sequence[str] = ()) -> str:
@@ -210,21 +217,18 @@ def _bleeding_overrides(commit: str, *, pax_extras: Sequence[str] = ()) -> str:
     lines: list[str] = []
     for entry in PACKAGES:
         requirement = Requirement(entry)
+        name = requirement.name
         extras = set(requirement.extras)
-        if requirement.name == PAX_DISTRIBUTION:
+        if name == PAX_DISTRIBUTION:
             extras |= set(pax_extras)
-        spec = (
-            f"{requirement.name}[{','.join(sorted(extras))}]"
-            if extras
-            else requirement.name
-        )
-        stem = requirement.name.replace("-", "_")
+        spec = f"{name}[{','.join(sorted(extras))}]" if extras else name
+        stem = name.replace("-", "_")
         lines.append(f"{spec} @ {base}/{stem}-{commit}.tar.gz\n")
     return "".join(lines)
 
 
 def _write_overrides(content: str) -> Path:
-    """Write ``content`` to a temporary overrides file that the caller cleans up."""
+    """Write overrides for uv. Keep the file when printing a manual install command."""
     fd, raw = tempfile.mkstemp(prefix="code-puppy-overrides-", suffix=".txt")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(content)
@@ -249,10 +253,10 @@ class PuppyUpdate(Update):
         return version if commit is None else f"{version} (pax {commit[:9]})"
 
     def overrides(self) -> str:
-        """Overrides for ``main`` (pax bleeding sdists); empty on ``stable``."""
+        """The overrides file text for ``clai2-bleeding``; empty on ``stable``."""
         if self.commit is None:
             return ""
-        return _bleeding_overrides(self.commit, pax_extras=_pax_extras())
+        return _bleeding_overrides(self.commit, pax_extras=_pax_extras(self.version))
 
     def command(self, *, uv: str, overrides: Path | None = None) -> list[str]:
         """The ``uv tool install`` that replaces the current install.
@@ -349,11 +353,7 @@ def after_exit_script(
         "Start-Sleep -Seconds 1",
         powershell(command),
         "$code = $LASTEXITCODE",
-        *(
-            [f"Remove-Item -LiteralPath {quoted_overrides}"]
-            if quoted_overrides is not None
-            else []
-        ),
+        *([f"Remove-Item -LiteralPath {quoted_overrides}"] if quoted_overrides else []),
         f"if ($code -eq 0) {{ 'Updated {DISPLAY_NAME}. Start {COMMANDS[0]} again.' }} "
         'else { "uv exited with status $code." }',
         "Read-Host 'Press Enter to close'",
@@ -390,7 +390,7 @@ class PuppyUpdates(Updates):
                 f"{channel} channel."
             )
         uv = await to_thread.run_sync(self.find_uv)
-        overrides_text = update.overrides()
+        overrides_text = await to_thread.run_sync(update.overrides)
         overrides = (
             await to_thread.run_sync(_write_overrides, overrides_text)
             if overrides_text
