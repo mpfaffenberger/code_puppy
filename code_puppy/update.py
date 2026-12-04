@@ -298,17 +298,13 @@ def find_update(
       release, or when the Code Puppy version is newer (never a downgrade).
     """
     version, commit = _split_target(target)
-    if channel == "main":
-        if commit is not None:
-            needed = current.commit != commit or _is_newer(version, current.version)
-            return PuppyUpdate(channel=channel, target=target) if needed else None
-    elif current.commit is not None:
-        return PuppyUpdate(channel=channel, target=target)
-    return (
-        PuppyUpdate(channel=channel, target=target)
-        if _is_newer(version, current.version)
-        else None
-    )
+    needed = _is_newer(version, current.version)
+    if channel == "main" and commit is not None:
+        needed = needed or current.commit != commit
+    # Off a main pax commit, returning to the released pin is an update.
+    elif channel != "main" and current.commit is not None:
+        needed = True
+    return PuppyUpdate(channel=channel, target=target) if needed else None
 
 
 def launch_names(
