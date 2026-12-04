@@ -147,8 +147,14 @@ async def test_list_subcommand_lists_agents_even_on_a_terminal(project: Path) ->
 async def test_no_argument_opens_tui_picker_on_a_terminal(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def fake_pick(agents: tuple[AgentSpec, ...], current: AgentSpec) -> str:
+    async def fake_pick(
+        agents: tuple[AgentSpec, ...],
+        current: AgentSpec,
+        *,
+        highlight: str | None = None,
+    ) -> str:
         assert current.name == "code-puppy"
+        assert highlight is None
         assert any(a.name == "planning" for a in agents)
         return "planning"
 
@@ -162,7 +168,12 @@ async def test_no_argument_opens_tui_picker_on_a_terminal(
 async def test_cancelling_the_tui_picker_leaves_the_agent_unchanged(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def fake_cancel(agents: tuple[AgentSpec, ...], current: AgentSpec) -> None:
+    async def fake_cancel(
+        agents: tuple[AgentSpec, ...],
+        current: AgentSpec,
+        *,
+        highlight: str | None = None,
+    ) -> None:
         return None
 
     monkeypatch.setattr(picker, "pick_agent", fake_cancel)

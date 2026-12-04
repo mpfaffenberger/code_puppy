@@ -35,9 +35,10 @@ Plan and status: `docs/upgrade/code_puppy_1_0_rewrite_plan.md`.
 
 1. **One pin.** `pydantic-ai-pax` is pinned exactly and carries the harness and
    `pydantic-ai-slim` pins. Never add a direct pin for either.
-   It is required with every extra it offers (the `/sandbox` providers,
-   `typesafe`), so nothing answers "support is not installed";
-   `tests/test_optional_support.py` fails when pax adds one.
+   It is required with every extra it offers (`all`, and `local` for BoxLite
+   and SmolVM), so nothing answers "support is not installed";
+   `tests/test_optional_support.py` fails when pax adds an extra `all` does
+   not bundle.
    `pydantic-clai2` is now only an alias package, and we no longer depend on
    it: through it every import was a *second* copy of pax's files, so
    `pydantic-claude-code` 0.7.x (which still imports the old name) registered a

@@ -1,12 +1,13 @@
 """Agent definitions, built with the harness's coding tools and per-agent filters.
 
 A delegated sub-agent is a real ``pydantic_ai`` agent: it runs in the parent's
-workspace with its own instructions, optional model, and ``Coder`` tools
-narrowed by ``AllowedTools`` to the tools the agent lists.
+workspace with its own instructions, model, and ``Coder`` tools narrowed by
+``AllowedTools`` to the tools the agent lists.
 
-For the main agent, ``ActiveAgent`` resolves the currently selected agent on
-each turn so ``/agent NAME`` takes effect immediately without reloading the
-plugin.
+For the main agent, ``ActiveAgent`` resolves the currently selected agent's
+prompt and tools on each turn, and ``pinning.PinnedModel`` beside it swaps in
+any model the user pinned to that agent, so ``/agent NAME`` takes effect
+immediately without reloading the plugin.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai_harness.coder import Coder
 
+from code_puppy.agents.pinning import PinnedModel
 from code_puppy.agents.spec import AgentSpec
 
 
@@ -66,7 +68,7 @@ class AllowedTools(AbstractCapability[Any]):
 
 @dataclass
 class ActiveAgent(AbstractCapability[Any]):
-    """Apply the currently selected agent's prompt and tool filter on every turn.
+    """Apply the currently selected agent's prompt and tools on every turn.
 
     Pax calls ``Plugin.get_capabilities()`` once at plugin load time, so reading
     the active agent dynamically here lets ``/agent NAME`` take effect on the
@@ -100,6 +102,7 @@ def definition(
     unrestricted_filesystem: bool = False,
     repo_context: bool = True,
     uc_toolset: Toolset[Any] | None = None,
+    pinned: PinnedModel | None = None,
 ) -> Agent[Any, str]:
     """A ``pydantic_ai`` agent for one built-in, JSON, or plugin agent.
 
@@ -108,6 +111,9 @@ def definition(
     and shell tools, narrowed by ``AllowedTools`` to ``spec.runtime_tools()``.
     ``persona`` gives a top-level agent its persona; a delegated one omits it
     so it reports back instead of acting like the main agent.
+
+    ``pinned`` sends the delegate's requests to the model pinned to it, so a
+    model chosen for one delegated task cannot override the agent's pin.
     """
     tools = spec.runtime_tools()
     capabilities: list[AbstractCapability[Any]] = []
@@ -129,6 +135,8 @@ def definition(
         own = persona(spec)
         if own is not None:
             capabilities.append(own)
+    if pinned is not None:
+        capabilities.append(pinned)
     return Agent(
         spec.model,
         name=spec.name,

@@ -28,11 +28,25 @@ def required_extras() -> set[str]:
     return set(runtime.extras)
 
 
+def _covered_extras(requested: set[str]) -> set[str]:
+    """Every pax extra ``all`` names, plus the ones asked for directly."""
+    covered = set(requested)
+    if "all" not in requested:
+        return covered
+    for raw in metadata.metadata(RUNTIME).get_all("Requires-Dist") or []:
+        req = Requirement(raw)
+        if req.marker is None or not req.marker.evaluate({"extra": "all"}):
+            continue
+        # Mark the extras ``all`` pulls in through harness and slim requirements.
+        covered.update(req.extras)
+    return covered
+
+
 def test_every_extra_the_runtime_offers_is_required() -> None:
-    """A new extra upstream is a new "not installed" message until it is added here."""
+    """An extra pax adds that ``all`` does not bundle still needs naming here."""
     offered = set(metadata.metadata(RUNTIME).get_all("Provides-Extra") or [])
     assert offered, "the runtime no longer declares extras; this test needs rethinking"
-    assert required_extras() == offered
+    assert _covered_extras(required_extras()) == offered
 
 
 def test_no_sandbox_provider_says_its_support_is_not_installed(

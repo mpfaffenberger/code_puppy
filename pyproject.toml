@@ -15,11 +15,11 @@ dependencies = [
     # harness/slim pins beside it.
     #
     # Every extra pax offers is installed, so nothing in Code Puppy answers
-    # "support is not installed": the ten `/sandbox` providers (the eight cloud
-    # ones, plus BoxLite and SmolVM behind `local`), and the `typesafe` model
-    # provider. `tests/test_optional_support.py` fails when pax grows an extra
-    # that is not listed here.
-    "pydantic-ai-pax[boxd,daytona,e2b,kubernetes,local,modal,opensandbox,render,sprites,typesafe]==0.75.0",
+    # "support is not installed": `all` pulls every cloud sandbox and model
+    # provider extra pax ships, and `local` adds BoxLite and SmolVM.
+    # `tests/test_optional_support.py` fails when pax grows an extra that is
+    # not covered here.
+    "pydantic-ai-pax[all,local]==0.78.0",
     # Neither is imported here. Both keep an Intel Mac install to pre-built
     # wheels, where a source build would need a Rust toolchain; the
     # `intel-mac-wheels` CI job fails without them. Drop each once its x86_64
@@ -28,8 +28,11 @@ dependencies = [
     #   universal2. Transitive via pax, pyjwt and authlib.
     # - cbor2 6 has no Intel macOS wheel; 5.x is pure Python and satisfies
     #   modal's unpinned requirement.
+    # - fastavro 1.14.0 omitted its cp313 x86_64 macOS wheel; 1.13.x ships
+    #   cp311-cp314. Transitive via cohere (`pydantic-ai-pax[all]`).
     "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "cbor2<6; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "fastavro<1.14; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     # Claude Code subscription models (`claude-code:` prefix, `/login claude-code`),
     # shipped as a built-in plugin. Mind the name: this is `pydantic-claude-code`.
     # `pydantic-ai-claude-code` on PyPI is an unrelated project by another author,
