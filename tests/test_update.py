@@ -65,16 +65,24 @@ def test_find_update_never_offers_a_downgrade(
         assert found.label == target
 
 
+_PAX_SHA = "a" * 40
+_OTHER_SHA = "b" * 40
+
+
 def _pypi(request: httpx.Request) -> httpx.Response:
-    assert str(request.url) == "https://pypi.org/pypi/code-puppy/json"
-    return httpx.Response(200, content=json.dumps({"releases": RELEASES}))
+    url = str(request.url)
+    if url == "https://pypi.org/pypi/code-puppy/json":
+        return httpx.Response(200, content=json.dumps({"releases": RELEASES}))
+    if url.endswith("/clai2-bleeding.json"):
+        return httpx.Response(200, json={"commit": _PAX_SHA})
+    raise AssertionError(f"Unexpected URL: {url}")
 
 
 @pytest.mark.parametrize(
     ("channel", "running", "expected"),
     [
         ("stable", "0.0.969", "0.0.970"),
-        ("main", "0.0.969", "1.0.0rc2"),
+        ("main", "0.0.969", f"1.0.0rc2@{_PAX_SHA}"),
         ("stable", "1.0.0rc1", "1.0.0rc2"),
     ],
 )
@@ -83,6 +91,18 @@ def test_latest_reads_pypi(channel: str, running: str, expected: str) -> None:
         channel, transport=httpx.MockTransport(_pypi), running=running
     )  # type: ignore[arg-type]
     assert found == expected
+
+
+def test_latest_rejects_invalid_bleeding_manifest() -> None:
+    def bad_manifest(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/clai2-bleeding.json"):
+            return httpx.Response(200, json={"commit": "not-a-sha"})
+        return httpx.Response(200, content=json.dumps({"releases": RELEASES}))
+
+    with pytest.raises(ValueError, match="clai2-bleeding"):
+        update.latest(
+            "main", transport=httpx.MockTransport(bad_manifest), running="1.0.0"
+        )
 
 
 def test_latest_reports_an_empty_project() -> None:
@@ -373,3 +393,40 @@ def test_status_row_notice_uses_code_puppys_rules(installed_distribution: None) 
         spawn=lambda work: work(),
     )
     assert newer.segment() == "update 1.0.0rc2: /update"
+
+
+@pytest.mark.parametrize(
+    ("channel", "current", "target", "offered"),
+    [
+        # On main: moving from released pax to main, or to a newer pax commit, is offered.
+        ("main", Installed(version="1.0.0rc2"), f"1.0.0rc2@{_PAX_SHA}", True),
+        (
+            "main",
+            Installed(version="1.0.0rc2", commit=_PAX_SHA),
+            f"1.0.0rc2@{_OTHER_SHA}",
+            True,
+        ),
+        (
+            "main",
+            Installed(version="1.0.0rc2", commit=_PAX_SHA),
+            f"1.0.0rc2@{_PAX_SHA}",
+            False,
+        ),
+        (
+            "main",
+            Installed(version="1.0.0rc1", commit=_PAX_SHA),
+            f"1.0.0rc2@{_PAX_SHA}",
+            True,
+        ),
+        # Moving from main back to stable is always offered, even at the same version.
+        ("stable", Installed(version="1.0.0rc2", commit=_PAX_SHA), "1.0.0rc2", True),
+        ("stable", Installed(version="1.0.0rc2", commit=_PAX_SHA), "0.0.970", True),
+    ],
+)
+def test_find_update_main_pax_commits(
+    channel: str, current: Installed, target: str, offered: bool
+) -> None:
+    found = update.find_update(channel, current, target)  # type: ignore[arg-type]
+    assert (found is not None) is offered
+    if found is not None and "@" in target:
+        assert found.label == f"{target.split('@')[0]} (pax {target.split('@')[1][:9]})"
