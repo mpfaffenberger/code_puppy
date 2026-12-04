@@ -174,11 +174,15 @@ async def test_pinning_a_second_agent_keeps_the_first_pin(project: Path) -> None
     await inst._agent_command(["pin", PIN])
     await inst._agent_command(["reader"])
     await inst._agent_command(["pin", "anthropic:claude"])
-    assert host_.settings(AgentSettings).pinned == {
+    saved = host_.settings(AgentSettings)
+    assert saved.pinned == {
         "code-puppy": PIN,
         "reader": "anthropic:claude",
     }
+    # Saving pins must not forget the agent the user switched to.
+    assert saved.agent == "reader"
     await inst._agent_command(["unpin"])
+    assert host_.settings(AgentSettings).agent == "reader"
     assert host_.settings(AgentSettings).pinned == {"code-puppy": PIN}
 
 
@@ -188,6 +192,7 @@ async def test_the_pin_menu_pins_unpins_and_cancels(
     host_ = host(project, force_terminal=True)
     inst = plugin(host_)
     answers: list[str | None] = []
+    currents: list[str | None] = []
 
     async def pick(
         models: Sequence[str],
@@ -195,6 +200,7 @@ async def test_the_pin_menu_pins_unpins_and_cancels(
         *,
         title: str = "Pin a model",
     ) -> str | None:
+        currents.append(current)
         return answers.pop()
 
     monkeypatch.setattr(picker, "pick_model", pick)
@@ -206,6 +212,31 @@ async def test_the_pin_menu_pins_unpins_and_cancels(
     assert host_.settings(AgentSettings).pinned == {}
     answers.append(None)
     assert await inst._agent_command(["pin"]) == ""
+    # The menu starts on the pin, then on nothing once it is cleared.
+    assert currents == [None, PIN, None]
+
+
+async def test_the_pin_menu_starts_on_a_declared_model(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that declares a model but is unpinned opens on that model."""
+    add_agent(project, {"name": "reader", "system_prompt": "Read.", "model": "test"})
+    inst = plugin(host(project, force_terminal=True))
+    currents: list[str | None] = []
+
+    async def pick(
+        models: Sequence[str],
+        current: str | None,
+        *,
+        title: str = "Pin a model",
+    ) -> str | None:
+        currents.append(current)
+        return None
+
+    monkeypatch.setattr(picker, "pick_model", pick)
+    await inst._agent_command(["reader"])
+    await inst._agent_command(["pin"])
+    assert currents == ["test"]
 
 
 async def test_pinning_the_same_agent_again_replaces_the_model(project: Path) -> None:

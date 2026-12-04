@@ -133,13 +133,11 @@ def listing(
 
     tags = [_model_tag(agent) for agent in agents]
     model_width = max((len(tag) for tag in tags), default=0)
-    lines = []
-    for agent, tag in zip(agents, tags, strict=True):
-        marker = "*" if agent.name == current.name else " "
-        lines.append(
-            f"{marker} {agent.name:<{width}}  {tag:<{model_width}} "
-            f"{agent.display_name} - {agent.description}"
-        )
+    lines = [
+        f"{'*' if agent.name == current.name else ' '} {agent.name:<{width}}  "
+        f"{tag:<{model_width}} {agent.display_name} - {agent.description}"
+        for agent, tag in zip(agents, tags, strict=True)
+    ]
     return (
         "Agents (switch with /agent NAME, pin a model with /agent pin):\n"
         + "\n".join(lines)
@@ -266,10 +264,13 @@ class Agents(Plugin[AgentSettings, Any]):
         """
         return self._settings.pinned.get(self._current_agent().name)
 
+    def _models_by_name(self) -> dict[str, str | None]:
+        """The model every agent runs on right now, keyed by its own name."""
+        return {agent.name: agent.model for agent in self._roster()}
+
     def _model_of(self, agent_name: str) -> str | None:
         """The model a named agent runs on now, so a fresh pin reaches delegates too."""
-        agent = find(self._roster(), agent_name)
-        return agent.model if agent is not None else None
+        return self._models_by_name().get(agent_name)
 
     def _pin_for(self, agent_name: str) -> PinnedModel:
         """The pin that decides which model one delegated agent runs on."""
@@ -289,7 +290,7 @@ class Agents(Plugin[AgentSettings, Any]):
         """
         if not self._delegate_agents:
             return
-        by_name = {agent.name: agent.model for agent in self._roster()}
+        by_name = self._models_by_name()
         for name, agent in self._delegate_agents.items():
             agent.model = by_name.get(name)
 

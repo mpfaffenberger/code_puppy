@@ -43,7 +43,7 @@ def _covered_extras(requested: set[str]) -> set[str]:
 
 
 def test_every_extra_the_runtime_offers_is_required() -> None:
-    """A new extra upstream is a new "not installed" message until it is added here."""
+    """An extra pax adds that ``all`` does not bundle still needs naming here."""
     offered = set(metadata.metadata(RUNTIME).get_all("Provides-Extra") or [])
     assert offered, "the runtime no longer declares extras; this test needs rethinking"
     assert _covered_extras(required_extras()) == offered
