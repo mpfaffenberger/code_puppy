@@ -173,12 +173,9 @@ def latest(
             manifest = (
                 client.get(f"{bleeding_url()}/{MANIFEST}").raise_for_status().json()
             )
-            raw_commit = manifest.get("commit") if isinstance(manifest, dict) else None
-            if not isinstance(raw_commit, str) or not _COMMIT_PATTERN.fullmatch(
-                raw_commit
-            ):
+            commit = manifest.get("commit") if isinstance(manifest, dict) else None
+            if not isinstance(commit, str) or not _COMMIT_PATTERN.fullmatch(commit):
                 raise ValueError("Invalid clai2-bleeding manifest commit")
-            commit = raw_commit
     running = metadata.version(DISTRIBUTION) if running is None else running
     found = newest_release(
         project.get("releases", {}),
