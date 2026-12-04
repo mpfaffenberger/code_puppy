@@ -8,36 +8,48 @@ newer, and what to tell the user.
 
 Channels (``/set updates.channel stable|main``):
 
-* ``stable`` follows stable PyPI releases of ``code-puppy``.
-* ``main`` also follows pre-releases (release candidates).
+* ``stable`` follows stable PyPI releases of ``code-puppy`` (and its pinned
+  ``pydantic-ai-pax`` release).
+* ``main`` installs the newest PyPI ``code-puppy`` (including pre-releases)
+  with ``pydantic-ai-pax`` and its pinned workspace packages overridden from
+  the ``clai2-bleeding`` GitHub release on ``pydantic/pydantic-ai`` ``main``.
 
 Two rules differ from pax on purpose:
 
-* A running pre-release follows pre-releases on either channel. Someone testing
+* A running pre-release follows pre-releases on ``stable`` too. Someone testing
   ``1.0.0rc1`` keeps getting release candidates and lands on ``1.0.0`` when it
   ships, without having to change a setting first.
-* An older version is never offered. On ``stable`` the newest stable release
-  can be *older* than a running release candidate; "different" is not "newer".
+* On ``stable``, an older version is never offered (unless moving off a
+  ``main`` pax commit back to the released pin). On ``stable`` the newest
+  stable release can be *older* than a running release candidate; "different"
+  is not "newer".
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sys
+import tempfile
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anyio import CancelScope, run_process, to_thread
+from packaging.requirements import Requirement
 from packaging.version import InvalidVersion, Version
 from pydantic_ai_pax.cli.self_update import (
+    MANIFEST,
+    PACKAGES,
     TIMEOUT,
     Installed,
     Update,
     Updates,
+    bleeding_url,
     powershell,
 )
 from pydantic_ai_pax.config import UpdateChannel
@@ -49,12 +61,51 @@ if TYPE_CHECKING:
     import httpx
 
 PYPI_URL = f"https://pypi.org/pypi/{DISTRIBUTION}/json"
+PAX_DISTRIBUTION = "pydantic-ai-pax"
+_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT_ARCHIVE = re.compile(r".*[/-]([0-9a-f]{40})\.tar\.gz")
+
+
+def _pax_commit() -> str | None:
+    """Commit SHA of the running ``pydantic-ai-pax`` when installed from ``main``."""
+    import json
+
+    try:
+        dist = metadata.distribution(PAX_DISTRIBUTION)
+    except metadata.PackageNotFoundError:
+        return None
+    text = dist.read_text("direct_url.json")
+    if not text:
+        return None
+    try:
+        direct_url = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(direct_url, dict):
+        return None
+    url = direct_url.get("url")
+    if isinstance(url, str):
+        archive = _COMMIT_ARCHIVE.fullmatch(url)
+        if archive:
+            return archive[1]
+    vcs = direct_url.get("vcs_info")
+    if isinstance(vcs, dict):
+        commit = vcs.get("commit_id")
+        if isinstance(commit, str) and _COMMIT_PATTERN.fullmatch(commit):
+            return commit
+    return None
 
 
 def installed() -> Installed:
-    """The running Code Puppy; ``uv tool install`` leaves a receipt in the environment."""
+    """The running Code Puppy; ``uv tool install`` leaves a receipt in the environment.
+
+    ``commit`` is the ``pydantic-ai-pax`` commit when pax was installed from
+    ``main`` (``clai2-bleeding`` sdists or a ``git+`` override), or ``None``
+    for a released PyPI pax.
+    """
     return Installed(
         version=metadata.version(DISTRIBUTION),
+        commit=_pax_commit(),
         tool=Path(sys.prefix, "uv-receipt.toml").is_file(),
     )
 
@@ -91,19 +142,43 @@ def newest_release(
     return None if best is None else str(best)
 
 
+def _split_target(target: str) -> tuple[str, str | None]:
+    """Split ``"<version>@<40-hex-sha>"`` into ``(version, commit)``; plain version has ``None``."""
+    version, sep, commit = target.partition("@")
+    if sep and _COMMIT_PATTERN.fullmatch(commit):
+        return version, commit
+    return target, None
+
+
 def latest(
     channel: UpdateChannel,
     *,
     transport: httpx.BaseTransport | None = None,
     running: str | None = None,
 ) -> str:
-    """The newest Code Puppy on ``channel``, read from PyPI."""
+    """The newest Code Puppy on ``channel``.
+
+    On ``stable``, returns the newest PyPI version. On ``main``, returns
+    ``"<version>@<pax-commit>"`` combining the newest PyPI Code Puppy (including
+    pre-releases) with the commit in ``pydantic-ai``'s ``clai2-bleeding`` release.
+    """
     import httpx
 
     with httpx.Client(
         transport=transport, timeout=TIMEOUT, follow_redirects=True
     ) as client:
         project = client.get(PYPI_URL).raise_for_status().json()
+        commit: str | None = None
+        if channel == "main":
+            manifest = (
+                client.get(f"{bleeding_url()}/{MANIFEST}").raise_for_status().json()
+            )
+            raw_commit = manifest.get("commit") if isinstance(manifest, dict) else None
+            if not isinstance(raw_commit, str) or not _COMMIT_PATTERN.fullmatch(
+                raw_commit
+            ):
+                raise ValueError("Invalid clai2-bleeding manifest commit")
+            commit = raw_commit
     running = metadata.version(DISTRIBUTION) if running is None else running
     found = newest_release(
         project.get("releases", {}),
@@ -111,46 +186,129 @@ def latest(
     )
     if found is None:
         raise ValueError(f"PyPI lists no installable {DISTRIBUTION} release")
-    return found
+    return found if commit is None else f"{found}@{commit}"
+
+
+def _pax_extras() -> tuple[str, ...]:
+    """Extras Code Puppy requires of ``pydantic-ai-pax``, read from installed metadata."""
+    try:
+        requires = metadata.requires(DISTRIBUTION) or []
+    except metadata.PackageNotFoundError:
+        return ()
+    extras: set[str] = set()
+    for raw in requires:
+        requirement = Requirement(raw)
+        if requirement.name == PAX_DISTRIBUTION:
+            extras |= requirement.extras
+    return tuple(sorted(extras))
+
+
+def _bleeding_overrides(commit: str, *, pax_extras: Sequence[str] = ()) -> str:
+    """Overrides pinning pax and its workspace packages to ``commit``'s sdists.
+
+    uv's ``--overrides`` replaces a package's requirement including its extras, so
+    ``pydantic-ai-pax`` keeps the extras Code Puppy requires of it.
+    """
+    base = bleeding_url()
+    lines: list[str] = []
+    for entry in PACKAGES:
+        requirement = Requirement(entry)
+        extras = set(requirement.extras)
+        if requirement.name == PAX_DISTRIBUTION:
+            extras |= set(pax_extras)
+        spec = (
+            f"{requirement.name}[{','.join(sorted(extras))}]"
+            if extras
+            else requirement.name
+        )
+        stem = requirement.name.replace("-", "_")
+        lines.append(f"{spec} @ {base}/{stem}-{commit}.tar.gz\n")
+    return "".join(lines)
+
+
+def _write_overrides(content: str) -> Path:
+    """Write ``content`` to a temporary overrides file that the caller cleans up."""
+    fd, raw = tempfile.mkstemp(prefix="code-puppy-overrides-", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return Path(raw)
 
 
 @dataclass(frozen=True, kw_only=True)
 class PuppyUpdate(Update):
-    """A newer Code Puppy: always a PyPI version, on either channel."""
+    """A newer Code Puppy: a PyPI version on ``stable``, or ``version@pax-commit`` on ``main``."""
+
+    @property
+    def version(self) -> str:
+        return _split_target(self.target)[0]
+
+    @property
+    def commit(self) -> str | None:
+        return _split_target(self.target)[1]
 
     @property
     def label(self) -> str:
-        return self.target
+        version, commit = _split_target(self.target)
+        return version if commit is None else f"{version} (pax {commit[:9]})"
 
     def overrides(self) -> str:
-        """Nothing to override: every Code Puppy build installs from PyPI."""
-        return ""
+        """Overrides for ``main`` (pax bleeding sdists); empty on ``stable``."""
+        if self.commit is None:
+            return ""
+        return _bleeding_overrides(self.commit, pax_extras=_pax_extras())
 
     def command(self, *, uv: str, overrides: Path | None = None) -> list[str]:
         """The ``uv tool install`` that replaces the current install.
 
-        The exact pin is what lets uv pick a release candidate without
+        The exact pin lets uv pick a release candidate without
         ``--prerelease allow``, which would loosen every dependency too.
+        On ``main``, ``--overrides`` swaps in pax and its workspace packages
+        from ``clai2-bleeding``.
         """
-        return [
+        install = [
             uv,
             "tool",
             "install",
             "--force",
             "--compile-bytecode",
-            f"{DISTRIBUTION}=={self.target}",
         ]
+        if self.commit is not None:
+            assert overrides is not None, "a main install needs the overrides file"
+            install.extend(["--overrides", str(overrides)])
+        install.append(f"{DISTRIBUTION}=={self.version}")
+        return install
+
+
+def _is_newer(target: str, running: str) -> bool:
+    try:
+        return Version(target) > Version(running)
+    except InvalidVersion:
+        return target != running
 
 
 def find_update(
     channel: UpdateChannel, current: Installed, target: str
 ) -> PuppyUpdate | None:
-    """Offer ``target`` only when it is newer than what runs."""
-    try:
-        newer = Version(target) > Version(current.version)
-    except InvalidVersion:
-        newer = target != current.version
-    return PuppyUpdate(channel=channel, target=target) if newer else None
+    """Offer ``target`` when it moves to a newer version or a different pax ``main`` commit.
+
+    * On ``main``: offer when the target pax commit differs from ``current.commit``
+      (including moving from a released pax to ``main``), or when the Code Puppy
+      version is newer.
+    * On ``stable``: offer when moving off a ``main`` pax commit back to a
+      release, or when the Code Puppy version is newer (never a downgrade).
+    """
+    version, commit = _split_target(target)
+    if channel == "main":
+        if commit is not None:
+            needed = current.commit != commit or _is_newer(version, current.version)
+            return PuppyUpdate(channel=channel, target=target) if needed else None
+    elif current.commit is not None:
+        return PuppyUpdate(channel=channel, target=target)
+    return (
+        PuppyUpdate(channel=channel, target=target)
+        if _is_newer(version, current.version)
+        else None
+    )
 
 
 def launch_names(
@@ -181,18 +339,28 @@ async def tool_executable(uv: str) -> str | None:
     return None
 
 
-def after_exit_script(command: Sequence[str], *, pid: int) -> str:
+def after_exit_script(
+    command: Sequence[str], *, pid: int, overrides: Path | None = None
+) -> str:
     """A PowerShell script that waits for Code Puppy to exit, then installs.
 
     Windows refuses to replace files a running program uses, so the install
     cannot run inside Code Puppy. The window stays open to show uv's result.
     """
+    quoted_overrides = (
+        "'" + str(overrides).replace("'", "''") + "'" if overrides is not None else None
+    )
     lines = [
         f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue",
         # The `pup.exe` launcher exits just after the Python process it started.
         "Start-Sleep -Seconds 1",
         powershell(command),
         "$code = $LASTEXITCODE",
+        *(
+            [f"Remove-Item -LiteralPath {quoted_overrides}"]
+            if quoted_overrides is not None
+            else []
+        ),
         f"if ($code -eq 0) {{ 'Updated {DISPLAY_NAME}. Start {COMMANDS[0]} again.' }} "
         'else { "uv exited with status $code." }',
         "Read-Host 'Press Enter to close'",
@@ -218,7 +386,7 @@ class PuppyUpdates(Updates):
             raise ValueError(
                 f"Usage: /update opens the update menu; /update now installs the "
                 f"newest {DISPLAY_NAME}. Pick the channel with /set updates.channel "
-                "stable|main (main includes release candidates)."
+                "stable|main (main tracks pax main and Code Puppy pre-releases)."
             )
         channel = self.channel()
         target = await to_thread.run_sync(self.fetch, channel)
@@ -229,9 +397,16 @@ class PuppyUpdates(Updates):
                 f"{channel} channel."
             )
         uv = await to_thread.run_sync(self.find_uv)
-        command = update.command(uv=uv or "uv")
+        overrides_text = update.overrides()
+        overrides = (
+            await to_thread.run_sync(_write_overrides, overrides_text)
+            if overrides_text
+            else None
+        )
+        command = update.command(uv=uv or "uv", overrides=overrides)
         if uv is None:
             self.failed = True
+            # Keep the overrides file: the printed command reads it.
             shown = powershell(command) if self.windows else shlex.join(command)
             return (
                 f"{DISPLAY_NAME} {update.label} is available on the {channel} "
@@ -239,14 +414,19 @@ class PuppyUpdates(Updates):
                 f"To update by hand, run:\n{shown}"
             )
         if self.windows:
-            self.hand_off(after_exit_script(command, pid=os.getpid()))
+            # The script removes the overrides file once uv has read it.
+            self.hand_off(
+                after_exit_script(command, pid=os.getpid(), overrides=overrides)
+            )
             self.restart_required = True
             return (
                 f"Installing {DISPLAY_NAME} {update.label} ({channel}) in a new "
                 f"window once {DISPLAY_NAME} exits. Exiting; start {COMMANDS[0]} "
                 "again when it finishes."
             )
-        return await self._install(update, uv=uv, command=command, channel=channel)
+        return await self._install(
+            update, uv=uv, command=command, channel=channel, overrides=overrides
+        )
 
     async def _install(
         self,
@@ -255,6 +435,7 @@ class PuppyUpdates(Updates):
         uv: str,
         command: Sequence[str],
         channel: UpdateChannel,
+        overrides: Path | None = None,
     ) -> str:
         report = self.report()
 
@@ -278,6 +459,9 @@ class PuppyUpdates(Updates):
                 capture = report is not None and self.capture()
                 code = await self.run(command, line if capture else None)
         finally:
+            if overrides is not None:
+                with CancelScope(shield=True):
+                    await to_thread.run_sync(partial(overrides.unlink, missing_ok=True))
             if code != 0:  # Also when uv could not run at all.
                 await tell("failed")
         if code != 0:
