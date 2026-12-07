@@ -60,9 +60,11 @@ PLUGIN_ID = "reliability"
 FACTORY = "code_puppy.reliability:Reliability"
 
 _DepsT = TypeVar("_DepsT")
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _XML_LEAK_RE = re.compile(
-    r"(?:</tool_call>|<tool_call\b|</function>|<function=[\w.-]+>|</parameter>|<parameter=[\w.-]+>)",
-    re.IGNORECASE,
+    r"(?:<tool_call\b[^>]*>.*?</tool_call>|<function=[\w.-]+>.*?</function>)",
+    re.IGNORECASE | re.DOTALL,
 )
 _XML_FUNC_NAME_RE = re.compile(r"<function=([\w.-]+)>", re.IGNORECASE)
 _FILE_EDIT_KINDS = frozenset({WRITE_FILE_KIND.id, EDIT_FILE_KIND.id})
@@ -141,10 +143,14 @@ def check_syntax_diagnostic(workspace: Path, raw_path: object) -> str | None:
         suffix = resolved.suffix.lower()
         if suffix == ".py":
             text = resolved.read_text(encoding="utf-8", errors="replace")
+            if "\x00" in text:
+                return None
             try:
                 ast.parse(text, filename=resolved.name)
             except SyntaxError as exc:
                 return f"Python SyntaxError at {raw_path}:{exc.lineno}:{exc.offset}: {exc.msg}"
+            except (ValueError, RecursionError, MemoryError):
+                return None
         elif suffix == ".json":
             text = resolved.read_text(encoding="utf-8", errors="replace")
             try:
@@ -153,6 +159,8 @@ def check_syntax_diagnostic(workspace: Path, raw_path: object) -> str | None:
                 return (
                     f"JSONDecodeError at {raw_path}:{exc.lineno}:{exc.colno}: {exc.msg}"
                 )
+            except (ValueError, RecursionError, MemoryError):
+                return None
     except OSError:
         return None
     return None
@@ -203,23 +211,32 @@ class XmlToolLeakRecovery(AbstractCapability[_DepsT]):
             for part in node.model_response.parts
             if isinstance(part, TextPart)
         )
+        unquoted = _INLINE_CODE_RE.sub("", _FENCED_CODE_RE.sub("", text))
         if (
-            not text
-            or not _XML_LEAK_RE.search(text)
+            not unquoted
+            or not _XML_LEAK_RE.search(unquoted)
             or self._attempts >= self.max_attempts
         ):
             return result
 
         self._attempts += 1
-        leaked_names = sorted(set(_XML_FUNC_NAME_RE.findall(text)))
-        if self.code_mode_active or "run_code" in self._active_tools:
-            bad = (
-                ", ".join(f"`{name}`" for name in leaked_names)
-                if leaked_names
-                else "that tool"
-            )
+        leaked_names = sorted(set(_XML_FUNC_NAME_RE.findall(unquoted)))
+        code_mode = self.code_mode_active or "run_code" in self._active_tools
+        active_set = set(self._active_tools)
+        present = [name for name in leaked_names if name in active_set]
+        absent = [name for name in leaked_names if name not in active_set]
+        if code_mode and absent:
+            bad = ", ".join(f"`{name}`" for name in absent)
             hint = (
                 f" Code mode (`run_code`) is active, so {bad} is not a top-level tool. "
+                "Call `run_code` (Python) or a direct tool (`edit_file`, `write_file`)."
+            )
+        elif present:
+            avail = ", ".join(f"`{name}`" for name in present)
+            hint = f" Call {avail} as a structured tool call."
+        elif code_mode:
+            hint = (
+                " Code mode (`run_code`) is active. "
                 "Call `run_code` (Python) or a direct tool (`edit_file`, `write_file`)."
             )
         elif self._active_tools:

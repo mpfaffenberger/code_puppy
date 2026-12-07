@@ -109,8 +109,10 @@ def test_syntax_diagnostic_catches_broken_python_and_json_and_blocks_escape(
     (workspace / "ok.py").write_text("x = 1\n", encoding="utf-8")
     (workspace / "bad.py").write_text("def f(:\n    pass\n", encoding="utf-8")
     (workspace / "bad.json").write_text('{"a": 1,}\n', encoding="utf-8")
+    (workspace / "nul.py").write_bytes(b"x = 1\x00\n")
 
     assert check_syntax_diagnostic(workspace, "ok.py") is None
+    assert check_syntax_diagnostic(workspace, "nul.py") is None
     assert "Python SyntaxError" in (check_syntax_diagnostic(workspace, "bad.py") or "")
     assert "JSONDecodeError" in (check_syntax_diagnostic(workspace, "bad.json") or "")
     # Existing broken file outside workspace must still be blocked by containment check
@@ -186,9 +188,36 @@ async def test_xml_tool_leak_recovery_redirects_and_resets_after_real_call() -> 
     await cap.after_node_run(ctx, node=leaked, result=end)  # type: ignore[arg-type]
     assert len(enqueued) == 3
 
-    # Normal text is never redirected
+    # Normal text or markdown-quoted markup is never redirected
     normal = CallToolsNode(
         model_response=ModelResponse(parts=[TextPart("All tests passed.")])
     )
     await cap.after_node_run(ctx, node=normal, result=end)  # type: ignore[arg-type]
+    quoted = CallToolsNode(
+        model_response=ModelResponse(
+            parts=[
+                TextPart(
+                    "Example:\n```xml\n<tool_call><function=read_file></function></tool_call>\n```\n"
+                    "Or inline `</tool_call>` tag."
+                )
+            ]
+        )
+    )
+    await cap.after_node_run(ctx, node=quoted, result=end)  # type: ignore[arg-type]
     assert len(enqueued) == 3
+
+    # Leaking a tool that IS callable directly does not falsely claim it is unavailable
+    await cap.after_node_run(ctx, node=real, result=end)  # type: ignore[arg-type]
+    leaked_direct = CallToolsNode(
+        model_response=ModelResponse(
+            parts=[
+                TextPart(
+                    "<tool_call><function=edit_file><parameter=path>a.py</parameter></function></tool_call>"
+                )
+            ]
+        )
+    )
+    await cap.after_node_run(ctx, node=leaked_direct, result=end)  # type: ignore[arg-type]
+    assert len(enqueued) == 4
+    assert "Call `edit_file` as a structured tool call." in enqueued[-1].content  # type: ignore[attr-defined]
+    assert "not a top-level tool" not in enqueued[-1].content  # type: ignore[attr-defined]
