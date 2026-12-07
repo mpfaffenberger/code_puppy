@@ -101,14 +101,26 @@ def test_read_file_key_normalizes_path_and_slice() -> None:
 def test_syntax_diagnostic_catches_broken_python_and_json_and_blocks_escape(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "ok.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "bad.py").write_text("def f(:\n    pass\n", encoding="utf-8")
-    (tmp_path / "bad.json").write_text('{"a": 1,}\n', encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("def broken(:\n    pass\n", encoding="utf-8")
 
-    assert check_syntax_diagnostic(tmp_path, "ok.py") is None
-    assert "Python SyntaxError" in (check_syntax_diagnostic(tmp_path, "bad.py") or "")
-    assert "JSONDecodeError" in (check_syntax_diagnostic(tmp_path, "bad.json") or "")
-    assert check_syntax_diagnostic(tmp_path, "../outside.py") is None
+    (workspace / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    (workspace / "bad.py").write_text("def f(:\n    pass\n", encoding="utf-8")
+    (workspace / "bad.json").write_text('{"a": 1,}\n', encoding="utf-8")
+
+    assert check_syntax_diagnostic(workspace, "ok.py") is None
+    assert "Python SyntaxError" in (check_syntax_diagnostic(workspace, "bad.py") or "")
+    assert "JSONDecodeError" in (check_syntax_diagnostic(workspace, "bad.json") or "")
+    # Existing broken file outside workspace must still be blocked by containment check
+    assert check_syntax_diagnostic(workspace, "../outside.py") is None
+    (workspace / "outside.py").write_text(
+        outside.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    assert "Python SyntaxError" in (
+        check_syntax_diagnostic(workspace, "outside.py") or ""
+    )
 
 
 async def test_post_edit_diagnostics_appends_to_write_and_edit_results(
@@ -169,6 +181,8 @@ async def test_xml_tool_leak_recovery_redirects_and_resets_after_real_call() -> 
     )
     await cap.after_node_run(ctx, node=real, result=end)  # type: ignore[arg-type]
     await cap.after_node_run(ctx, node=leaked, result=end)  # type: ignore[arg-type]
+    await cap.after_node_run(ctx, node=leaked, result=end)  # type: ignore[arg-type]
+    # Exceeding max_attempts=2 must stop enqueuing further nudges
     await cap.after_node_run(ctx, node=leaked, result=end)  # type: ignore[arg-type]
     assert len(enqueued) == 3
 

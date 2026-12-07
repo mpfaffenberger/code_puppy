@@ -7,9 +7,9 @@ Wires two safety capabilities that ``pydantic-ai-harness`` already ships
   emit raw ``</tool_call>`` / ``</function>`` markup in plain text instead of a
   structured tool call, which otherwise ends the turn with exit code 0 and zero
   edits. This guard redirects the model to use its active tool schema.
-* **Post-edit syntax diagnostics.** Runs instant (<5 ms) stdlib syntax checks
-  (Python AST and JSON) right after ``write_file`` / ``edit_file`` so typos are
-  caught immediately instead of costing an extra shell round-trip.
+* **Post-edit syntax diagnostics.** Runs stdlib syntax checks (Python AST and
+  JSON, up to ``_MAX_DIAG_BYTES``) right after ``write_file`` / ``edit_file`` so
+  typos are caught before costing an extra shell round-trip.
 
 Each feature can be toggled in ``/plugins`` or disabled wholesale via
 ``/plugins disable reliability``.
@@ -103,7 +103,7 @@ class ReliabilitySettings(BaseModel):
     )
     post_edit_diagnostics: bool = Field(
         default=True,
-        description="Append instant Python/JSON syntax diagnostics after write_file and edit_file.",
+        description="Append Python/JSON syntax diagnostics after write_file and edit_file.",
     )
 
 
@@ -118,14 +118,14 @@ def _read_file_key(call: ToolCallPart) -> str | None:
     raw_path = args.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
-    norm = os.path.normcase(os.path.normpath(raw_path.strip()))
+    norm = os.path.normcase(os.path.normpath(raw_path.strip().replace("\\", "/")))
     offset = args.get("offset", 0)
     limit = args.get("limit")
     return f"{norm}@{offset}:{limit}"
 
 
 def check_syntax_diagnostic(workspace: Path, raw_path: object) -> str | None:
-    """Run an instant (<5 ms) stdlib syntax check for Python and JSON workspace files."""
+    """Syntax-check a Python or JSON file inside the workspace, up to _MAX_DIAG_BYTES bytes; None when there is nothing to report."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
     try:
@@ -219,8 +219,8 @@ class XmlToolLeakRecovery(AbstractCapability[_DepsT]):
                 else "that tool"
             )
             hint = (
-                f" Code mode (`run_code`) is active: {bad} is not a top-level tool — "
-                "call `run_code` (Python) or a direct tool (`edit_file`, `write_file`)."
+                f" Code mode (`run_code`) is active, so {bad} is not a top-level tool. "
+                "Call `run_code` (Python) or a direct tool (`edit_file`, `write_file`)."
             )
         elif self._active_tools:
             tools = ", ".join(f"`{name}`" for name in self._active_tools)
@@ -243,7 +243,7 @@ class XmlToolLeakRecovery(AbstractCapability[_DepsT]):
 
 @dataclass(kw_only=True)
 class PostEditDiagnostics(AbstractCapability[_DepsT]):
-    """Append instant stdlib syntax diagnostics to ``write_file`` and ``edit_file`` results."""
+    """Append stdlib syntax diagnostics to ``write_file`` and ``edit_file`` results."""
 
     workspace: Path
 
@@ -264,9 +264,7 @@ class PostEditDiagnostics(AbstractCapability[_DepsT]):
         ):
             return result
         diag = check_syntax_diagnostic(self.workspace, args.get("path"))
-        if diag:
-            return f"{result}\n\n[Syntax Diagnostic]\n- {diag}"
-        return result
+        return f"{result}\n\n[Syntax Diagnostic]\n- {diag}" if diag else result
 
 
 ROW_LABELS = {
