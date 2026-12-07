@@ -320,9 +320,8 @@ class ReliabilitySource:
         return f"Saved {row.label}."
 
     def reset(self, row: FieldRow) -> str:
-        data = self.host.settings(ReliabilitySettings).model_dump()
-        data[row.key] = ReliabilitySettings.model_fields[row.key].default
-        self.host.save_settings(ReliabilitySettings.model_validate(data))
+        default = str(ReliabilitySettings.model_fields[row.key].default)
+        self.host.save_settings(self._updated(row, default))
         return f"Reset {row.label}."
 
 
