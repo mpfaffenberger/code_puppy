@@ -11,7 +11,7 @@ ASTRA = "gpt-6.3-astra"
 
 
 class PersistentRequests(AbstractCapability[Any]):
-    enabled = False
+    enabled = True
 
     async def before_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext

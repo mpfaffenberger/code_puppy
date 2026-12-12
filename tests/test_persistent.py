@@ -13,8 +13,7 @@ async def test_persistent() -> None:
     plugin = Persistent(None, NoSettings())
     cmd = plugin.get_commands()[0]
     assert cmd.name == "persistent"
-    assert "off" in await cmd.handler(["status"])
-    assert "on for" in await cmd.handler([])
+    assert "on for" in await cmd.handler(["status"])
     sent = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -77,6 +76,7 @@ async def test_persistent() -> None:
             assert body["tools"].count({"type": "clock"}) == 1
         assert sent[1]["previous_response_id"] == "resp_1"
         await cmd.handler(["off"])
+        assert "off" in await cmd.handler(["status"])
         await agent.run("again")
         assert sent[-1]["reasoning"]["effort"] == "high"
         assert {"type": "clock"} not in sent[-1]["tools"]
