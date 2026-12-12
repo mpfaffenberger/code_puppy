@@ -206,13 +206,20 @@ def test_puppy_is_an_import_source_beside_claude_and_codex(
     installed_distribution: None,
 ) -> None:
     from pydantic_ai_pax.runtime import imported_sessions, sessions
-    from pydantic_ai_pax.ui.menus import session_browser
 
     assert imported_sessions.IMPORT_SOURCES == ("claude", "codex", "puppy")
     assert sessions.IMPORT_SOURCES is imported_sessions.IMPORT_SOURCES
     assert imported_sessions.import_source("puppy") == "puppy"
     assert imported_sessions.source_label("puppy") == "Code Puppy 0.0.x"
-    assert session_browser._FILTERS == (None, "clai", "claude", "codex", "puppy")
+    from unittest.mock import Mock
+
+    browser = Mock()
+    browser.context.settings.session_import_external = True
+    assert sessions.Sessions._import_sources(browser, None) == (
+        "claude",
+        "codex",
+        "puppy",
+    )
 
 
 async def test_a_session_is_listed_then_copied_into_the_store_when_picked(

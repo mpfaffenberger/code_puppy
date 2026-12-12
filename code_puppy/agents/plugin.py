@@ -30,6 +30,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AgentCapability
+from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
+from pydantic_ai_pax.builtin_plugins.coder import CACHE_NOTICES_CAPABILITY_ID
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
@@ -168,6 +170,7 @@ class Delegation:
     agent_folders: tuple[str, ...]
     sub_agents: bool
     task_control: bool
+    cache_notices: bool
     custom_delegation: bool
     unrestricted_filesystem: bool
     repo_context: bool
@@ -181,6 +184,7 @@ class Delegation:
             agent_folders=tuple(str(folder) for folder in folders),
             sub_agents=settings.sub_agents,
             task_control=settings.task_control,
+            cache_notices=settings.cache_notices,
             custom_delegation=bool(settings.delegate_models) or settings.review_agent,
             unrestricted_filesystem=settings.unrestricted_filesystem,
             repo_context=settings.repo_context,
@@ -332,6 +336,11 @@ class Agents(Plugin[AgentSettings, Any]):
             agents=delegates,
             agent_folders=list(delegation.agent_folders) or None,
             id=SUB_AGENTS_ID,
+            shared_capabilities=[
+                WarnOnCacheBusts(warn=False, id=CACHE_NOTICES_CAPABILITY_ID)
+            ]
+            if delegation.cache_notices
+            else (),
             task_control=TaskControl() if delegation.task_control else None,
         )
 

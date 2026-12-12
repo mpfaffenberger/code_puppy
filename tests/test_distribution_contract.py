@@ -21,6 +21,7 @@ import pytest
 from code_puppy.colors import ROLES, SHADES
 
 REPLACED = [
+    ("pydantic_ai_pax.runtime.plugin_loading", "LoadAuthoredPlugin"),
     ("pydantic_ai_pax.config.settings_store", "config_dir"),
     ("pydantic_ai_pax.config.settings_store", "state_dir"),
     ("pydantic_ai_pax.config.credential_store", "_SERVICE"),
@@ -54,7 +55,6 @@ REPLACED = [
     ("pydantic_ai_pax.runtime.imported_sessions", "ImportCatalog"),
     ("pydantic_ai_pax.runtime.imported_sessions", "save_import"),
     ("pydantic_ai_pax.runtime.imported_history", "framed"),
-    ("pydantic_ai_pax.ui.menus.session_browser", "_FILTERS"),
     ("pydantic_ai_pax.runtime.session", "StockAgent"),
     ("pydantic_ai_pax.runtime.reloading", "_reload"),
 ]

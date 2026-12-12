@@ -17,7 +17,6 @@ from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.sub_agents import SubAgents
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
 from pydantic_ai_pax.commands import Commands
-from pydantic_ai_pax.config import Settings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import PluginHost, SessionStart
@@ -385,7 +384,7 @@ async def _load_session(
         store=store,
         console=console,
         commands=commands,
-        session_start=lambda: SessionStart(agent=base_agent, settings=Settings()),
+        session_start=lambda: SessionStart(agent=base_agent),
         builtin=shipped,
         workspace=lambda: workspace,
     )

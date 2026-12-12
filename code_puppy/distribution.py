@@ -24,6 +24,7 @@ pax symbol                                  Seam that would replace it
 ``branding``, ``welcome``                   pluggable branding
 ``theme`` colours                           a distribution-supplied default theme
 ``builtins.DEFAULT_PLUGINS/STOCK_PLUGINS``  distribution-supplied default plugins
+``plugin_loading.LoadAuthoredPlugin``       distribution name in plugin instructions
 ``app.create_stock_agent``                  configurable agent name and docs capability
 ``app.chat``                                a hook before an interactive session starts
 ``imported_sessions.IMPORT_SOURCES``        registering a session import source
@@ -31,8 +32,7 @@ pax symbol                                  Seam that would replace it
 ``reloading._reload``                       post-reload hook for distributions
 ==========================================  =====================================
 
-The 0.0.x session source is also added to ``imported_sessions._SOURCES`` and to
-the session browser's ``_FILTERS``, beside pax's own entries.
+The session browser builds its filters from the registered import sources.
 
 pax modules bind these names with ``from x import y``. :func:`_replace`
 therefore swaps a name on its owning module *and* on every pax module that
@@ -46,6 +46,7 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
+from pydantic_ai import RunContext
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from code_puppy import former_name, identity
@@ -288,7 +289,6 @@ def _install_agent() -> None:
 def _install_sessions() -> None:
     """Offer 0.0.x sessions in ``/resume``, as Claude Code's and Codex's are."""
     from pydantic_ai_pax.runtime import imported_sessions
-    from pydantic_ai_pax.ui.menus import session_browser
 
     from code_puppy import legacy_sessions as legacy
 
@@ -309,9 +309,6 @@ def _install_sessions() -> None:
             "IMPORT_SOURCES",
             (*imported_sessions.IMPORT_SOURCES, source),
         )
-    # Built from IMPORT_SOURCES when the browser was imported, so extend it too.
-    if source not in session_browser._FILTERS:
-        _replace(session_browser, "_FILTERS", (*session_browser._FILTERS, source))
 
 
 def is_legacy_plugin(entry: Path) -> bool:
@@ -319,6 +316,31 @@ def is_legacy_plugin(entry: Path) -> bool:
     return (
         entry.name == "__init__.py" and (entry.parent / LEGACY_PLUGIN_MARKER).is_file()
     )
+
+
+def _brand_plugin_loading() -> None:
+    from dataclasses import replace
+    from typing import TypeVar
+    from pydantic_ai.messages import InstructionPart
+    from pydantic_ai_pax.runtime import plugin_loading
+
+    T = TypeVar("T")
+
+    class PuppyLoader(plugin_loading.LoadAuthoredPlugin[T]):
+        def get_instructions(self) -> InstructionPart:
+            part = super().get_instructions()
+            return replace(
+                part,
+                content=part.content.replace("a Pax plugin", "a Code Puppy plugin", 1),
+            )
+
+        async def load_plugin(self, ctx: RunContext[object], name: str) -> str:
+            return await super().load_plugin(ctx, name)
+
+    PuppyLoader.load_plugin.__doc__ = (
+        plugin_loading.LoadAuthoredPlugin.load_plugin.__doc__ or ""
+    ).replace("Pax plugin", "Code Puppy plugin")
+    _replace(plugin_loading, "LoadAuthoredPlugin", PuppyLoader)
 
 
 def _install_plugins() -> None:
@@ -336,6 +358,8 @@ def _install_plugins() -> None:
     upstream_discover = process_plugins.ProcessPlugins._discover
     if getattr(upstream_discover, "_puppy_wrapped", False):
         return
+
+    _brand_plugin_loading()
 
     def _discover(
         self: process_plugins.ProcessPlugins, console: Console

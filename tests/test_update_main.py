@@ -50,7 +50,7 @@ def test_main_update_command_includes_overrides_with_pax_extras(
         "pydantic-ai-pax[mcp,web]",
         "pydantic-clai2",
         "pydantic-ai-harness[coder,skills]",
-        "pydantic-ai-slim[anthropic,mcp,openai]",
+        "pydantic-ai-slim[anthropic,google,mcp,openai]",
         "pydantic-graph",
     ]
     assert overrides_text.splitlines() == [

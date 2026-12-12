@@ -23,7 +23,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
 from pydantic_ai_pax.commands import Commands
-from pydantic_ai_pax.config import PluginSettings, Settings
+from pydantic_ai_pax.config import PluginSettings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import PluginHost, SessionStart
@@ -537,7 +537,7 @@ async def test_a_pin_reaches_the_turn_through_the_loaded_plugin(
         store=store,
         console=Console(record=True),
         commands=Commands(),
-        session_start=lambda: SessionStart(agent=base_agent, settings=Settings()),
+        session_start=lambda: SessionStart(agent=base_agent),
         builtin=shipped,
         workspace=lambda: project,
     )

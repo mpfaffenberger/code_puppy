@@ -19,7 +19,7 @@ dependencies = [
     # provider extra pax ships, and `local` adds BoxLite and SmolVM.
     # `tests/test_optional_support.py` fails when pax grows an extra that is
     # not covered here.
-    "pydantic-ai-pax[all,local]==0.78.0",
+    "pydantic-ai-pax[all,local]==0.81.0",
     # Neither is imported here. Both keep an Intel Mac install to pre-built
     # wheels, where a source build would need a Rust toolchain; the
     # `intel-mac-wheels` CI job fails without them. Drop each once its x86_64
