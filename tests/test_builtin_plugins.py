@@ -20,6 +20,7 @@ def test_every_shipped_declaration_names_a_plugin_class(
     from pydantic_ai_pax.plugins import Plugin
 
     assert [plugin.id for plugin in PUPPY_PLUGINS] == [
+        "persistent",
         "personality",
         "legacy_plugins",
         "agents",

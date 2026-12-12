@@ -19,6 +19,7 @@ dependency of Code Puppy, so it updates with Code Puppy instead.
 """
 
 PUPPY_PLUGINS: tuple[PluginSettings, ...] = (
+    PluginSettings(id="persistent", factory="code_puppy.persistent:Persistent"),
     # The main agent's name, tone and opinions. See `code_puppy.personality`.
     PluginSettings(id=personality.PLUGIN_ID, factory=personality.FACTORY),
     # 0.0.x plugins load before `agents` so `register_agents` callbacks are
