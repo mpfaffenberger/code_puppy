@@ -36,7 +36,14 @@ from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
-from pydantic_ai_pax.plugins import Command, Plugin, PluginHost, SessionStart
+from pydantic_ai_pax.plugins import (
+    Command,
+    CommandEnd,
+    Plugin,
+    PluginHost,
+    SessionStart,
+    StatusSegment,
+)
 
 from code_puppy import messaging, universal_constructor
 from code_puppy.agents import builtins, picker, pinning, plugin_agents, spec as specs
@@ -58,6 +65,9 @@ UNPIN_WORDS = frozenset({"unpin", "free"})
 
 _COMMAND_WORDS = LIST_WORDS | PIN_WORDS | UNPIN_WORDS
 """What ``/agent`` completes besides agent names."""
+
+_MODEL_SWITCH_COMMANDS = frozenset({"/model", "/add_model", "/chain", "/set"})
+"""Slash commands that can select a new conversation model."""
 
 SUB_AGENTS_ID = "sub_agents"
 """The harness's own ``SubAgents`` id, so our roster composes with ``coder``'s."""
@@ -185,10 +195,37 @@ class Delegation:
             sub_agents=settings.sub_agents,
             task_control=settings.task_control,
             cache_notices=settings.cache_notices,
-            custom_delegation=bool(settings.delegate_models) or settings.review_agent,
+            custom_delegation=(
+                bool(settings.delegate_models)
+                or settings.review_agent
+                or _has_saved_delegate_models(host)
+            ),
             unrestricted_filesystem=settings.unrestricted_filesystem,
             repo_context=settings.repo_context,
         )
+
+
+def _has_saved_delegate_models(host: PluginHost[Any]) -> bool:
+    """Whether ``coder`` will offer saved ``/model`` entries on ``SubAgents``.
+
+    When it does, ``CoderPlugin`` attaches bound per-instance resolvers
+    (``SessionModels`` / ``ModelDefaults``) to ``shared_capabilities``, which
+    cannot compare equal across two ``SubAgents`` instances.
+    """
+    database = host.settings_database
+    if database is None:
+        return False
+    try:
+        names = SettingsStore(database).models()
+    except Exception:  # noqa: BLE001 - an unreadable store must not break load
+        return False
+    if not names:
+        return False
+    try:
+        active = host.setting("model")
+    except KeyError:
+        active = None
+    return any(name != active for name in names)
 
 
 def _coder_settings(host: PluginHost[Any]) -> CoderSettings:
@@ -226,6 +263,7 @@ class Agents(Plugin[AgentSettings, Any]):
         super().__init__(host, settings)
         self._active: str | None = settings.agent
         self._startup_warnings_shown = False
+        self._last_session_model: str | None = self._session_model()
         self._pinned = self._pin(self._current_model)
         self._delegate_agents: dict[str, Agent[Any, str]] = {}
 
@@ -302,6 +340,36 @@ class Agents(Plugin[AgentSettings, Any]):
         if not self._startup_warnings_shown:
             self._startup_warnings_shown = True
             roster(self.host.workspace, report_errors=True)
+
+    async def on_command_end(self, event: CommandEnd) -> None:
+        current_session_model = self._session_model()
+        changed = current_session_model != self._last_session_model
+        self._last_session_model = current_session_model
+        if event.error is not None:
+            return
+        parts = event.text.strip().split(None, 1)
+        if not parts or parts[0].casefold() not in _MODEL_SWITCH_COMMANDS:
+            return
+        if not changed and "Saved model." not in event.output:
+            return
+        agent = self._current_agent()
+        pin = self._settings.pinned.get(agent.name)
+        if pin is None:
+            return
+        self._unpin(agent)
+        target = f"; now using {current_session_model}" if current_session_model else ""
+        self.host.console.print(
+            f"Unpinned {agent.display_name} ({agent.name}) from {pin}{target}.",
+            markup=False,
+            highlight=False,
+        )
+
+    def get_status_segments(self) -> Sequence[StatusSegment]:
+        return (self._pinned_status_segment,)
+
+    def _pinned_status_segment(self) -> str:
+        pin = self._current_model()
+        return f"pinned: {pin}" if pin else ""
 
     def get_capabilities(self) -> Sequence[AgentCapability[Any]]:
         capabilities: list[AgentCapability[Any]] = [

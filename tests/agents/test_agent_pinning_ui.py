@@ -15,7 +15,7 @@ from pydantic_ai.models import Model, ModelRequestContext, ModelSettings
 from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
 from pydantic_ai_pax.commands import Commands
-from pydantic_ai_pax.plugins import PluginHost
+from pydantic_ai_pax.plugins import CommandEnd, PluginHost
 from pydantic_ai_pax.runtime.session import WindowsWorkspace, supports_local_workspace
 from pydantic_ai_pax.ui.menus.field_menu import Runners
 from rich.console import Console
@@ -442,3 +442,97 @@ async def test_picker_runner_preserves_unpin_vs_cancel_and_pin_agent(
         agents[0],
         runners=_runner_returning(pin_result),
     ) == picker.PinAgent("planning")
+
+
+async def test_status_segment_reports_active_agents_pinned_model(
+    project: Path,
+) -> None:
+    inst = _plugin(_host(project), pinned={"code-puppy": PIN})
+    segment = inst.get_status_segments()[0]
+    assert segment() == f"pinned: {PIN}"
+
+    await inst._agent_command(["planning"])
+    assert segment() == ""
+
+    await inst._agent_command(["code-puppy"])
+    assert segment() == f"pinned: {PIN}"
+
+    await inst._agent_command(["unpin"])
+    assert segment() == ""
+
+
+async def test_selecting_a_model_unpins_only_the_active_agent(
+    project: Path,
+) -> None:
+    settings_state: dict[str, Any] = {"model": "openai-codex:gpt-6-luna"}
+    console = Console(record=True)
+    host_ = PluginHost(
+        name="agents",
+        console=console,
+        settings={},
+        commands=Commands(),
+        workspace=lambda: project,
+        setting=settings_state.__getitem__,
+    )
+    inst = _plugin(host_, pinned={"code-puppy": PIN, "planning": "anthropic:claude"})
+
+    # Cancelling /model or editing /model settings leaves the pin intact.
+    await inst.on_command_end(CommandEnd(text="/model", output="No changes."))
+    await inst.on_command_end(CommandEnd(text="/model settings", output="Saved."))
+    await inst.on_command_end(
+        CommandEnd(text="/model nope", output="", error=ValueError("bad"))
+    )
+    assert inst._settings.pinned == {"code-puppy": PIN, "planning": "anthropic:claude"}
+
+    # Re-selecting the already-saved session model via /model still unpins the active agent.
+    await inst.on_command_end(
+        CommandEnd(
+            text="/model",
+            output="Saved model. Takes effect on the next prompt.",
+        )
+    )
+    assert inst._settings.pinned == {"planning": "anthropic:claude"}
+    assert "Unpinned" in console.export_text()
+    assert inst.get_status_segments()[0]() == ""
+
+    # Switching to a pinned agent and changing the session model via /set unpins it too.
+    await inst._agent_command(["planning"])
+    settings_state["model"] = "openai-codex:gpt-6.3-astra"
+    await inst.on_command_end(CommandEnd(text="/set", output=""))
+    assert inst._settings.pinned == {}
+
+
+async def test_agents_composes_with_coder_when_multiple_models_are_saved(
+    tmp_path: Path, project: Path
+) -> None:
+    """``CoderPlugin`` attaches per-instance resolvers when saved models exist."""
+    from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
+    from pydantic_ai_pax.config.settings_store import SettingsStore
+    from pydantic_ai_pax.plugins import SessionStart
+    from pydantic_ai_pax.plugins.loader import SessionPlugins
+
+    from code_puppy.builtin_plugins import PUPPY_PLUGINS
+
+    store = SettingsStore(tmp_path / "config.db")
+    store.add_model(name="openai-codex:gpt-6-luna")
+    store.add_model(name="vllm:deepseek-v4.1-flash")
+
+    base_agent = Agent(TestModel(call_tools=[]), name="code-puppy")
+    shipped = (*STOCK_PLUGINS, *(p for p in PUPPY_PLUGINS if p.id != "claude_code"))
+    plugins = SessionPlugins(
+        store=store,
+        console=Console(record=True),
+        commands=Commands(),
+        session_start=lambda: SessionStart(agent=base_agent),
+        builtin=shipped,
+        workspace=lambda: project,
+    )
+    await plugins.load_all()
+
+    agent = Agent(
+        _NamedModel(GLOBAL),
+        name="code-puppy",
+        capabilities=[_workspace_cap(project), *plugins.capabilities()],
+    )
+    result = await agent.run("hello")
+    assert result.output == f"from {GLOBAL}"

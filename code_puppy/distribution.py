@@ -30,6 +30,8 @@ pax symbol                                  Seam that would replace it
 ``imported_sessions.IMPORT_SOURCES``        registering a session import source
 ``ProcessPlugins._discover``                pluggable drop-in discovery
 ``reloading._reload``                       post-reload hook for distributions
+``config.Settings`` (``permissions``)       distribution-supplied default settings
+``codex.CLIENT_VERSION``                    up-to-date Codex catalog client version
 ==========================================  =====================================
 
 The session browser builds its filters from the registered import sources.
@@ -65,6 +67,9 @@ LEGACY_PLUGIN_MARKER = "register_callbacks.py"
 """A plugins folder containing this file is a 0.0.x plugin, loaded by the compat bridge."""
 
 RUNTIME_PACKAGE = "pydantic_ai_pax"
+
+CODEX_CLIENT_VERSION = "0.177.3"
+"""Minimum Codex CLI version sent to ``GET /models`` so newer models appear."""
 
 _installed = False
 
@@ -198,6 +203,8 @@ def install() -> None:
     former_name.install()
     _install_theme()
     _install_paths()
+    _install_defaults()
+    _install_codex_client_version()
     _install_credentials()
     _install_updates()
     _install_branding()
@@ -214,6 +221,31 @@ def _install_paths() -> None:
 
     _replace(settings_store, "config_dir", identity.config_dir)
     _replace(settings_store, "state_dir", identity.runtime_state_dir)
+
+
+def _install_defaults() -> None:
+    """Default ``run.permissions`` to ``full`` unless the user saved another mode."""
+    from pydantic_ai_pax.config import Settings
+
+    field = Settings.model_fields["permissions"]
+    if field.default != "full":
+        field.default = "full"
+        Settings.model_rebuild(force=True)
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in version.split("."))
+    except ValueError:
+        return ()
+
+
+def _install_codex_client_version() -> None:
+    """Ask the Codex catalog as a recent Codex CLI so newer models are listed."""
+    from pydantic_ai_pax.models import codex
+
+    if _version_tuple(codex.CLIENT_VERSION) < _version_tuple(CODEX_CLIENT_VERSION):
+        codex.CLIENT_VERSION = CODEX_CLIENT_VERSION
 
 
 def _install_credentials() -> None:

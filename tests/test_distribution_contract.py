@@ -57,6 +57,8 @@ REPLACED = [
     ("pydantic_ai_pax.runtime.imported_history", "framed"),
     ("pydantic_ai_pax.runtime.session", "StockAgent"),
     ("pydantic_ai_pax.runtime.reloading", "_reload"),
+    ("pydantic_ai_pax.config", "Settings"),
+    ("pydantic_ai_pax.models.codex", "CLIENT_VERSION"),
 ]
 
 
@@ -182,6 +184,34 @@ def test_cli_runs_as_code_puppy_in_a_fresh_home(home: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert '"update_channel": "stable"' in result.stdout
+    assert '"permissions": "full"' in result.stdout
     assert (home / ".code_puppy" / "config.db").is_file()
     assert not (home / ".config").exists()
     assert not (home / ".local").exists()
+
+
+def test_permissions_default_to_full_while_respecting_explicit_overrides(
+    installed_distribution: None,
+) -> None:
+    from pydantic_ai_pax.config import Settings, resolve_settings
+
+    assert Settings().permissions == "full"
+    assert resolve_settings({}).permissions == "full"
+    assert resolve_settings({"run.permissions": "auto"}).permissions == "auto"
+    assert resolve_settings({"run.permissions": "read-only"}).permissions == "read-only"
+
+
+def test_codex_client_version_is_bumped_without_downgrading_newer_pax(
+    installed_distribution: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic_ai_pax.models import codex
+
+    from code_puppy import distribution
+
+    assert distribution._version_tuple(codex.CLIENT_VERSION) >= (
+        distribution._version_tuple(distribution.CODEX_CLIENT_VERSION)
+    )
+
+    monkeypatch.setattr(codex, "CLIENT_VERSION", "0.999.0")
+    distribution._install_codex_client_version()
+    assert codex.CLIENT_VERSION == "0.999.0"

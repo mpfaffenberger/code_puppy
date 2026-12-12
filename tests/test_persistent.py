@@ -80,3 +80,30 @@ async def test_persistent() -> None:
         await agent.run("again")
         assert sent[-1]["reasoning"]["effort"] == "high"
         assert {"type": "clock"} not in sent[-1]["tools"]
+
+
+@pytest.mark.asyncio
+async def test_persistent_skips_openai_codex() -> None:
+    """Codex requires ``store=false`` and rejects the ``clock`` tool type."""
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+    from pydantic_ai.models.openai_codex import OpenAICodexModel
+    from pydantic_ai.providers.openai_codex import (
+        OpenAICodexCredentials,
+        OpenAICodexProvider,
+    )
+
+    plugin = Persistent(None, NoSettings())
+    provider = OpenAICodexProvider(
+        credentials=OpenAICodexCredentials(
+            access_token="tok", refresh_token="ref", account_id="acct"
+        )
+    )
+    model = OpenAICodexModel(ASTRA, provider=provider)
+    req = ModelRequestContext(
+        model=model,
+        messages=[],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    )
+    out = await plugin.requests.before_model_request(None, req)  # type: ignore[arg-type]
+    assert out is req

@@ -19,9 +19,15 @@ class PersistentRequests(AbstractCapability[Any]):
         if not self.enabled:
             return request_context
         from pydantic_ai.models.openai import OpenAIResponsesModel
+        from pydantic_ai.models.openai_codex import OpenAICodexModel
 
         model = request_context.model
-        if not isinstance(model, OpenAIResponsesModel) or model.model_name != ASTRA:
+        if (
+            not isinstance(model, OpenAIResponsesModel)
+            or isinstance(model, OpenAICodexModel)
+            or model.profile.get("openai_responses_requires_store_false")
+            or model.model_name != ASTRA
+        ):
             return request_context
         settings: dict[str, Any] = dict(request_context.model_settings or {})
         body = dict(settings.get("extra_body") or {})
