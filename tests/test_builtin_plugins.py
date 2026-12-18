@@ -26,6 +26,7 @@ def test_every_shipped_declaration_names_a_plugin_class(
         "agents",
         "universal_constructor",
         "claude_code",
+        "reliability",
     ]
     for plugin in PUPPY_PLUGINS:
         module, _, attribute = plugin.factory.partition(":")

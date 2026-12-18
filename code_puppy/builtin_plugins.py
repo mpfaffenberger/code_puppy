@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pydantic_ai_pax.config import PluginSettings
 
-from code_puppy import agents, personality, universal_constructor
+from code_puppy import agents, personality, reliability, universal_constructor
 
 CLAUDE_CODE_NO_UPDATE_CHECK = "CLAUDE_CODE_NO_UPDATE_CHECK"
 """Turns off the Claude Code plugin's own update notice.
@@ -39,4 +39,6 @@ PUPPY_PLUGINS: tuple[PluginSettings, ...] = (
     PluginSettings(
         id="claude_code", factory="pydantic_ai_claude_code.clai2:ClaudeCodePlugin"
     ),
+    # Loop detection, read deduplication, XML leak recovery and syntax checks.
+    PluginSettings(id=reliability.PLUGIN_ID, factory=reliability.FACTORY),
 )
