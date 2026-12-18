@@ -36,6 +36,7 @@ from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
+from pydantic_ai_pax.runtime.session import ClampOversizedParts
 from pydantic_ai_pax.plugins import (
     Command,
     CommandEnd,
@@ -196,7 +197,7 @@ class Delegation:
             task_control=settings.task_control,
             cache_notices=settings.cache_notices,
             custom_delegation=(
-                bool(settings.delegate_models)
+                bool(settings.sub_agent_models)
                 or settings.review_agent
                 or _has_saved_delegate_models(host)
             ),
@@ -291,7 +292,7 @@ class Agents(Plugin[AgentSettings, Any]):
 
     def _roster(self) -> tuple[AgentSpec, ...]:
         """Every agent available here, each with the model it runs on."""
-        return pinning.apply(roster(self.host.workspace), self._settings.pinned)
+        return pinning.apply(roster(self.host.directory), self._settings.pinned)
 
     def _current_agent(self) -> AgentSpec:
         agents = self._roster()
@@ -339,7 +340,7 @@ class Agents(Plugin[AgentSettings, Any]):
     async def on_session_start(self, event: SessionStart) -> None:
         if not self._startup_warnings_shown:
             self._startup_warnings_shown = True
-            roster(self.host.workspace, report_errors=True)
+            roster(self.host.directory, report_errors=True)
 
     async def on_command_end(self, event: CommandEnd) -> None:
         current_session_model = self._session_model()
@@ -405,10 +406,13 @@ class Agents(Plugin[AgentSettings, Any]):
             agent_folders=list(delegation.agent_folders) or None,
             id=SUB_AGENTS_ID,
             shared_capabilities=[
-                WarnOnCacheBusts(warn=False, id=CACHE_NOTICES_CAPABILITY_ID)
-            ]
-            if delegation.cache_notices
-            else (),
+                ClampOversizedParts(),
+                *(
+                    [WarnOnCacheBusts(warn=False, id=CACHE_NOTICES_CAPABILITY_ID)]
+                    if delegation.cache_notices
+                    else []
+                ),
+            ],
             task_control=TaskControl() if delegation.task_control else None,
         )
 

@@ -63,7 +63,7 @@ def _host(
         console=Console(force_terminal=force_terminal),
         settings={},
         commands=Commands(),
-        workspace=lambda: workspace,
+        directory=lambda: workspace,
         resolve_model=resolve_model,
         model_settings=model_settings,
         setting=setting.__getitem__ if setting is not None else None,
@@ -471,7 +471,7 @@ async def test_selecting_a_model_unpins_only_the_active_agent(
         console=console,
         settings={},
         commands=Commands(),
-        workspace=lambda: project,
+        directory=lambda: project,
         setting=settings_state.__getitem__,
     )
     inst = _plugin(host_, pinned={"code-puppy": PIN, "planning": "anthropic:claude"})

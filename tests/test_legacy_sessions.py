@@ -83,6 +83,9 @@ def autosaves(home: Path) -> Path:
 
 def texts(history: list[ModelMessage]) -> list[str]:
     """Every user and assistant text in order, for reading a history at a glance."""
+    # /reload replaces Pax module classes, so resolve the class at call time.
+    from pydantic_ai_pax.runtime.imported_parts import ImportNotePart
+
     found: list[str] = []
     for message in history:
         for part in message.parts:
@@ -95,6 +98,8 @@ def texts(history: list[ModelMessage]) -> list[str]:
                     if isinstance(content, str)
                     else str(getattr(content[0], "content", ""))
                 )
+            elif isinstance(part, ImportNotePart):
+                found.append(str(part.content))
     return found
 
 
@@ -226,7 +231,7 @@ async def test_a_session_is_listed_then_copied_into_the_store_when_picked(
     installed_distribution: None, autosaves: Path, tmp_path: Path
 ) -> None:
     from pydantic_ai_harness.step_persistence.conversations import (
-        SqliteConversationStore,
+        SqliteSessionStore,
     )
     from pydantic_ai_pax.runtime.imported_sessions import (
         ImportCatalog,
@@ -248,7 +253,7 @@ async def test_a_session_is_listed_then_copied_into_the_store_when_picked(
     assert summary.workspace == str(project.resolve())
     assert summary.tags == ("puppy",) and source_of(summary) == "puppy"
 
-    store = SqliteConversationStore(database=tmp_path / "sessions.db")
+    store = SqliteSessionStore(database=tmp_path / "sessions.db")
     imported = catalog.get(summary.id)
     assert imported is not None
     conversation_id = await save_import(store, imported)

@@ -108,7 +108,7 @@ def test_reload_keeps_code_puppys_theme_and_identity(
     from code_puppy.builtin_plugins import PUPPY_PLUGINS
 
     for _ in range(2):
-        assert reloading.reload_clai(lambda: theme.ACCENT) == f"bold {colors.BLUE}"
+        assert reloading.reload_pax(lambda: theme.ACCENT) == f"bold {colors.BLUE}"
         assert theme.BANNER == colors.ROLES["BANNER"]
         assert theme.color(theme.ERROR) == colors.RED
         # Modules reloaded *after* `theme` bind its colours at import time;

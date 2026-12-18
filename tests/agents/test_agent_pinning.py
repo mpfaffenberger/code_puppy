@@ -80,7 +80,7 @@ def host(
         console=Console(force_terminal=force_terminal),
         settings={},
         commands=Commands(),
-        workspace=lambda: workspace,
+        directory=lambda: workspace,
         resolve_model=resolve_model,
         model_settings=model_settings,
         setting=setting.__getitem__ if setting is not None else None,

@@ -149,7 +149,7 @@ def messages(path: Path) -> list[ModelMessage]:
         return []
     history = ModelMessagesTypeAdapter.validate_python(envelope.get("messages") or [])
     opening = OPENING.format(session_id=path.stem)
-    return framed(clean(history), source=SOURCE, opening=opening, closing=CLOSING)
+    return framed(clean(history), scope=path.stem, opening=opening, closing=CLOSING)
 
 
 def tasks(path: Path, conversation_id: str) -> list[Any]:

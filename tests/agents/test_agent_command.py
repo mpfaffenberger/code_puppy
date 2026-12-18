@@ -52,7 +52,7 @@ def host(
         console=Console(force_terminal=force_terminal),
         settings=settings or {},
         commands=Commands(),
-        workspace=lambda: workspace,
+        directory=lambda: workspace,
     )
 
 

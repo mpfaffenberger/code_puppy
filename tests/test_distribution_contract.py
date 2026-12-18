@@ -130,7 +130,7 @@ def test_default_plugin_sets_keep_their_identity(installed_distribution: None) -
     assert app.DEFAULT_PLUGINS is builtins.DEFAULT_PLUGINS
     assert app.STOCK_PLUGINS is builtins.STOCK_PLUGINS
     ids = [plugin.id for plugin in builtins.STOCK_PLUGINS]
-    assert ids[0] == "coder" and len(ids) == len(set(ids))
+    assert ids[0] == "compaction" and "coder" in ids and len(ids) == len(set(ids))
     assert all(plugin in builtins.STOCK_PLUGINS for plugin in PUPPY_PLUGINS)
 
 
