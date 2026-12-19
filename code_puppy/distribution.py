@@ -29,6 +29,7 @@ pax symbol                                  Seam that would replace it
 ``imported_sessions.IMPORT_SOURCES``        registering a session import source
 ``ProcessPlugins._discover``                pluggable drop-in discovery
 ``reloading._reload``                       post-reload hook for distributions
+``speculative_mode.MountDir``, ``guidance``  a POSIX mount path for Windows
 ==========================================  =====================================
 
 The 0.0.x session source is also added to ``imported_sessions._SOURCES`` and to
@@ -44,7 +45,7 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import ModuleType
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
@@ -197,6 +198,7 @@ def install() -> None:
     former_name.install()
     _install_theme()
     _install_paths()
+    _install_mounts()
     _install_credentials()
     _install_updates()
     _install_branding()
@@ -213,6 +215,69 @@ def _install_paths() -> None:
 
     _replace(settings_store, "config_dir", identity.config_dir)
     _replace(settings_store, "state_dir", identity.runtime_state_dir)
+
+
+_WINDOWS_MOUNT_NOTE = """\
+
+On Windows the workspace is mounted at its Git Bash spelling: `C:\\Users\\x`
+is `/c/Users/x` inside the sandbox. `pathlib` takes that mount path, while the
+tool functions (`read_file`, `grep`, shell, ...) still take host paths.
+"""
+"""The guidance paragraph Windows needs when the mount path differs from the host path."""
+
+
+def sandbox_mount_path(host_path: str) -> str:
+    """Where ``host_path`` appears inside the Monty sandbox.
+
+    Monty's virtual filesystem is POSIX-only and rejects ``C:\\...`` outright,
+    so Windows paths get the Git Bash spelling every model already knows:
+    ``C:\\Users\\x`` -> ``/c/Users/x``, ``\\\\srv\\share\\x`` -> ``/srv/share/x``.
+    POSIX paths pass through untouched, as do relative paths for Monty to
+    reject.
+    """
+    if host_path.startswith("/"):
+        return host_path
+    windows = PureWindowsPath(host_path)
+    if not windows.is_absolute():
+        return host_path
+    posix = windows.as_posix()
+    drive, colon, rest = posix.partition(":/")
+    if colon:
+        return f"/{drive.lower()}/{rest}".rstrip("/")
+    return "/" + posix.lstrip("/")
+
+
+def _install_mounts() -> None:
+    """Mount Windows workspaces at a POSIX path, as Monty's sandbox requires."""
+    from pydantic_ai_pax.runtime import speculative_mode
+
+    upstream_mount_dir = speculative_mode.MountDir
+    if not getattr(upstream_mount_dir, "_puppy_wrapped", False):
+
+        def mount_dir(*args: object, **kwargs: object) -> object:
+            path = kwargs.get("virtual_path")
+            if isinstance(path, str):
+                kwargs = {**kwargs, "virtual_path": sandbox_mount_path(path)}
+            return upstream_mount_dir(*args, **kwargs)
+
+        mount_dir._puppy_wrapped = True  # type: ignore[attr-defined]
+        _replace(speculative_mode, "MountDir", mount_dir)
+
+    upstream_guidance = speculative_mode.guidance
+    if not getattr(upstream_guidance, "_puppy_wrapped", False):
+
+        def guidance(
+            mount: str | None, *, speculate: bool = True, keeps_state: bool = False
+        ) -> str:
+            text = upstream_guidance(
+                mount, speculate=speculate, keeps_state=keeps_state
+            )
+            if os.name == "nt" and mount in ("read-write", "read-only"):
+                return text + _WINDOWS_MOUNT_NOTE
+            return text
+
+        guidance._puppy_wrapped = True  # type: ignore[attr-defined]
+        _replace(speculative_mode, "guidance", guidance)
 
 
 def _install_credentials() -> None:

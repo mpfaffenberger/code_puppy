@@ -7,6 +7,7 @@ replacements actually take effect where pax reads them.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import os
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from code_puppy.colors import ROLES, SHADES
+from code_puppy.distribution import sandbox_mount_path
 
 REPLACED = [
     ("pydantic_ai_pax.config.settings_store", "config_dir"),
@@ -57,6 +59,8 @@ REPLACED = [
     ("pydantic_ai_pax.ui.menus.session_browser", "_FILTERS"),
     ("pydantic_ai_pax.runtime.session", "StockAgent"),
     ("pydantic_ai_pax.runtime.reloading", "_reload"),
+    ("pydantic_ai_pax.runtime.speculative_mode", "MountDir"),
+    ("pydantic_ai_pax.runtime.speculative_mode", "guidance"),
 ]
 
 
@@ -185,3 +189,47 @@ def test_cli_runs_as_code_puppy_in_a_fresh_home(home: Path) -> None:
     assert (home / ".code_puppy" / "config.db").is_file()
     assert not (home / ".config").exists()
     assert not (home / ".local").exists()
+
+
+@pytest.mark.parametrize(
+    ("host_path", "mount_path"),
+    [
+        (r"C:\Users\cd032\.code_puppy", "/c/Users/cd032/.code_puppy"),
+        ("C:/Users/cd032/.code_puppy", "/c/Users/cd032/.code_puppy"),
+        ("C:\\", "/c"),
+        (r"\\server\share\dir", "/server/share/dir"),
+        ("/home/puppy/project", "/home/puppy/project"),
+        (r"relative\path", r"relative\path"),
+    ],
+)
+def test_sandbox_mount_path_is_posix_on_windows(
+    host_path: str, mount_path: str
+) -> None:
+    assert sandbox_mount_path(host_path) == mount_path
+
+
+def test_a_windows_workspace_is_mounted_at_a_posix_path(
+    installed_distribution: None, tmp_path: Path
+) -> None:
+    """Monty rejects drive-letter virtual paths, so the mount cannot carry one."""
+    from pydantic_ai_pax.runtime import speculative_mode
+
+    class Local:
+        ref = SimpleNamespace(provider="local")
+        read_only = False
+
+        async def working_dir(self) -> str:
+            return str(tmp_path)
+
+    mount = asyncio.run(speculative_mode._workspace_mount(Local(), "read-write"))
+    assert mount is not None
+    assert mount.virtual_path == sandbox_mount_path(str(tmp_path))
+
+
+def test_windows_mount_guidance_names_the_posix_spelling(
+    installed_distribution: None,
+) -> None:
+    from pydantic_ai_pax.runtime import speculative_mode
+
+    text = speculative_mode.guidance("read-write")
+    assert ("Git Bash spelling" in text) is (os.name == "nt")
