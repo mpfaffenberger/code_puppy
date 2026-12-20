@@ -124,9 +124,7 @@ def _excluded_tools(data: dict[str, Any]) -> tuple[str, ...]:
     raw = data.get("excluded_tools")
     if not isinstance(raw, list):
         return ()
-    return tuple(
-        item.strip() for item in raw if isinstance(item, str) and item.strip()
-    )
+    return tuple(item.strip() for item in raw if isinstance(item, str) and item.strip())
 
 
 def parse(name: str, data: dict[str, Any], source: Path | None = None) -> AgentSpec:

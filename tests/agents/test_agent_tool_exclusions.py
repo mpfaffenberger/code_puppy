@@ -55,8 +55,11 @@ def test_exclusions_apply_to_star_agents() -> None:
     # tools omitted -> ("*",) -> runtime_tools() is None (every tool).
     spec = parse(
         "helper",
-        {"name": "helper", "system_prompt": "You are a test agent.",
-         "excluded_tools": ["grep"]},
+        {
+            "name": "helper",
+            "system_prompt": "You are a test agent.",
+            "excluded_tools": ["grep"],
+        },
     )
     assert spec.runtime_tools() is None
     assert spec.runtime_excluded_tools() == frozenset({"grep"})
