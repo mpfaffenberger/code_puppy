@@ -63,6 +63,7 @@ def test_main_update_command_includes_overrides_with_pax_extras(
         "install",
         "--force",
         "--compile-bytecode",
+        "--prerelease=if-necessary",
         "--overrides",
         str(overrides_file),
         "code-puppy==1.0.0rc2",

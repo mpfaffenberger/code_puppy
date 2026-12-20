@@ -261,10 +261,12 @@ class PuppyUpdate(Update):
     def command(self, *, uv: str, overrides: Path | None = None) -> list[str]:
         """The ``uv tool install`` that replaces the current install.
 
-        The exact pin lets uv pick a release candidate without
-        ``--prerelease allow``, which would loosen every dependency too.
-        On ``main``, ``--overrides`` swaps in pax and its workspace packages
-        from ``clai2-bleeding``.
+        The exact pin handles a Code Puppy release candidate itself. A
+        transitive dependency may still require a pre-release (pax's
+        ``agent-client-protocol`` and OpenTelemetry betas), which uv only
+        considers under ``--prerelease=if-necessary``; ``allow`` would loosen
+        every dependency too. On ``main``, ``--overrides`` swaps in pax and
+        its workspace packages from ``clai2-bleeding``.
         """
         install = [
             uv,
@@ -272,6 +274,7 @@ class PuppyUpdate(Update):
             "install",
             "--force",
             "--compile-bytecode",
+            "--prerelease=if-necessary",
         ]
         if self.commit is not None:
             assert overrides is not None, "a main install needs the overrides file"

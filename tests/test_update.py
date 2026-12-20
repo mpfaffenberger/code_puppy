@@ -121,6 +121,7 @@ def test_install_command_pins_the_exact_version() -> None:
         "install",
         "--force",
         "--compile-bytecode",
+        "--prerelease=if-necessary",
         "code-puppy==1.0.0rc2",
     ]
     assert found.overrides() == ""
@@ -289,6 +290,7 @@ async def test_command_installs_and_restarts() -> None:
             "install",
             "--force",
             "--compile-bytecode",
+            "--prerelease=if-necessary",
             "code-puppy==1.0.0rc2",
         ]
     ]
@@ -343,7 +345,10 @@ async def test_command_prints_the_manual_install_without_uv() -> None:
     recorder = Recorder()
     updates = _updates(recorder, uv=None)
     message = await updates.command([])
-    assert "uv tool install --force --compile-bytecode code-puppy==1.0.0rc2" in message
+    assert (
+        "uv tool install --force --compile-bytecode --prerelease=if-necessary "
+        "code-puppy==1.0.0rc2" in message
+    )
     assert updates.failed and recorder.commands == []
 
 
