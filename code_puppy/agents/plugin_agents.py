@@ -101,6 +101,7 @@ def _from_entry(entry: dict[str, Any]) -> AgentSpec:
             system_prompt=loaded.system_prompt,
             user_prompt=loaded.user_prompt,
             tools=loaded.tools,
+            excluded_tools=loaded.excluded_tools,
             model=loaded.model,
             source=loaded.source,
         )
