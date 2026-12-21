@@ -97,7 +97,9 @@ def compute_plugin_hash(plugin_dir: Path) -> str | None:
         for path in files:
             digest.update(path.relative_to(plugin_dir).as_posix().encode("utf-8"))
             digest.update(b"\0")
-            digest.update(path.read_bytes())
+            with path.open("rb") as stream:
+                while chunk := stream.read(64 * 1024):
+                    digest.update(chunk)
             digest.update(b"\0")
     except OSError as exc:
         logger.warning("Could not hash plugin dir %s: %s", plugin_dir, exc)

@@ -234,6 +234,11 @@ def test_uc_plugin_lists_tools_via_command(home: Path) -> None:
         uc.uc_dir(),
         "now.py",
         """
+from pathlib import Path
+
+with Path(__file__).with_suffix(".imports").open("a") as log:
+    log.write("x")
+
 TOOL_META = {"name": "now", "namespace": "", "description": "Current time.", "enabled": True}
 def get_now() -> str:
     return "now"
@@ -246,8 +251,19 @@ def get_now() -> str:
         commands=Commands(),
     )
     plugin = uc.UniversalConstructor(host, NoSettings())
+    assert (
+        plugin._uc_command([])
+        == f"No Universal Constructor tools found in {uc.uc_dir()}."
+    )
     caps = plugin.get_capabilities()
     assert len(caps) == 1
     out = plugin._uc_command([])
     assert "now" in out
     assert "Current time." in out
+    _write_uc(
+        uc.uc_dir(),
+        "later.py",
+        'TOOL_META = {"name": "later"}\ndef later() -> str: return "later"\n',
+    )
+    assert plugin._uc_command([]) == out
+    assert (uc.uc_dir() / "now.imports").read_text() == "x"

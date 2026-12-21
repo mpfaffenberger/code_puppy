@@ -273,7 +273,7 @@ class UniversalConstructor(Plugin[NoSettings, Any]):
         )
 
     def _uc_command(self, args: list[str]) -> str:
-        tools = discover()
+        tools = self._tools
         if not tools:
             return f"No Universal Constructor tools found in {uc_dir()}."
         width = max(len(t.wire_name) for t in tools)
