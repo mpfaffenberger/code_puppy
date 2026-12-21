@@ -251,10 +251,19 @@ def get_now() -> str:
         commands=Commands(),
     )
     plugin = uc.UniversalConstructor(host, NoSettings())
+    assert (
+        plugin._uc_command([])
+        == f"No Universal Constructor tools found in {uc.uc_dir()}."
+    )
     caps = plugin.get_capabilities()
     assert len(caps) == 1
     out = plugin._uc_command([])
     assert "now" in out
     assert "Current time." in out
+    _write_uc(
+        uc.uc_dir(),
+        "later.py",
+        'TOOL_META = {"name": "later"}\ndef later() -> str: return "later"\n',
+    )
     assert plugin._uc_command([]) == out
     assert (uc.uc_dir() / "now.imports").read_text() == "x"
