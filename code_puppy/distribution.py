@@ -137,6 +137,9 @@ def _naming_first(start_chat: Callable[P, T]) -> Callable[P, T]:
             and options.get("load_plugins", True)
             and first_run.at_a_terminal()
         ):
+            from code_puppy import herdr_resume
+
+            herdr_resume.configure(options, store.path)
             try:
                 first_run.welcome(store)
             except Exception as exc:  # noqa: BLE001 - naming must never stop pup
