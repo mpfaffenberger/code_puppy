@@ -234,6 +234,11 @@ def test_uc_plugin_lists_tools_via_command(home: Path) -> None:
         uc.uc_dir(),
         "now.py",
         """
+from pathlib import Path
+
+with Path(__file__).with_suffix(".imports").open("a") as log:
+    log.write("x")
+
 TOOL_META = {"name": "now", "namespace": "", "description": "Current time.", "enabled": True}
 def get_now() -> str:
     return "now"
@@ -251,3 +256,5 @@ def get_now() -> str:
     out = plugin._uc_command([])
     assert "now" in out
     assert "Current time." in out
+    assert plugin._uc_command([]) == out
+    assert (uc.uc_dir() / "now.imports").read_text() == "x"
