@@ -120,6 +120,12 @@ pup update                  # Update Code Puppy (or use /update inside a session
 pup --help                  # Full CLI reference
 ```
 
+In a Herdr pane, exit a saved conversation and run `pup` again with no arguments
+in the same directory to resume it. Each pane remembers its own conversation;
+`pup -c` still chooses the directory's latest instead. Explicit CLI arguments,
+non-interactive launches, and custom settings databases keep their usual behavior.
+Set `CODE_PUPPY_NO_HERDR_RESUME=1` to skip reading and updating the bookmark.
+
 Inside an interactive session:
 
 - `/login` — Sign in to Codex, Claude Code, or GitHub Copilot

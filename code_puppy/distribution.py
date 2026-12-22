@@ -115,7 +115,8 @@ def _install_theme() -> None:
 def _naming_first(start_chat: Callable[P, T]) -> Callable[P, T]:
     """pax's terminal session, after the puppy has a name.
 
-    The result takes exactly what ``start_chat`` takes and hands it all on.
+    In a Herdr pane the wrapper also chains the CLI's saved-on-exit callback
+    and fills in ``resume`` on a bare launch. Other options pass through.
 
     Deliberately not ``async``: the questions are asked when the session's
     coroutine is created, before the event loop that runs it exists, so
@@ -137,6 +138,9 @@ def _naming_first(start_chat: Callable[P, T]) -> Callable[P, T]:
             and options.get("load_plugins", True)
             and first_run.at_a_terminal()
         ):
+            from code_puppy import herdr_resume
+
+            herdr_resume.configure(options, store.path)
             try:
                 first_run.welcome(store)
             except Exception as exc:  # noqa: BLE001 - naming must never stop pup
