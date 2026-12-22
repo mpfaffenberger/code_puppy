@@ -1,6 +1,8 @@
 """A bare interactive launch follows the pane, not the most recent session in the cwd."""
 
 import asyncio
+import os
+import sqlite3
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -11,7 +13,7 @@ from pydantic_ai_harness.step_persistence.conversations import (
     SqliteSessionStore,
 )
 
-from code_puppy import distribution, first_run
+from code_puppy import distribution, first_run, herdr_resume
 
 
 def test_two_panes_resume_their_own_saved_session(
@@ -66,5 +68,44 @@ def test_two_panes_resume_their_own_saved_session(
     monkeypatch.delenv("CODE_PUPPY_NO_HERDR_RESUME")
     asyncio.run(sessions.set_archived(conversation_id="left", archived=True))
     assert open_pane("left") is None
+    busy = asyncio.run(
+        sessions.save(
+            summary=ConversationSummary(
+                id="busy",
+                workspace=str(workspace),
+                outcome="running",
+                owner_pid=os.getpid(),
+            ),
+            messages=[],
+        )
+    )
+    runtime.call_args.kwargs["on_resumable_exit"](busy.id, workspace)
+    assert open_pane("left") is None
     asyncio.run(sessions.delete(source=saved))
     assert open_pane("right") is None
+
+
+def test_custom_database_and_failed_bookmark_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from code_puppy import identity
+
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "left")
+    monkeypatch.delenv("CODE_PUPPY_NO_HERDR_RESUME", raising=False)
+    report = Mock()
+    options = {"resume": None, "on_resumable_exit": report}
+    herdr_resume.configure(options, tmp_path / "custom.db")
+    assert options == {"resume": None, "on_resumable_exit": report}
+
+    folder = Path.cwd()
+
+    def fail_write(key: str, value: str) -> None:
+        report.assert_called_once_with(value, folder)
+        raise sqlite3.OperationalError("read-only")
+
+    write = Mock(side_effect=fail_write)
+    monkeypatch.setattr(herdr_resume.LegacyStore, "set_meta", write)
+    herdr_resume.configure(options, identity.config_dir() / "config.db")
+    options["on_resumable_exit"]("session-id", folder)
+    write.assert_called_once()
