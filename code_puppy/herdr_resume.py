@@ -72,11 +72,12 @@ def configure(options: dict[str, object], database: Path) -> None:
         return "herdr-resume:" + json.dumps([socket, pane, str(folder)])
 
     def remember(session_id: str, folder: Path) -> None:
-        report(session_id, folder)
         try:
             LegacyStore().set_meta(key(folder), session_id)
-        except (sqlite3.Error, OSError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - bookmarking is best effort
             logger.warning("Could not remember the Herdr session: %s", exc)
+        finally:
+            report(session_id, folder)
 
     options["on_resumable_exit"] = remember
     if (
@@ -88,5 +89,5 @@ def configure(options: dict[str, object], database: Path) -> None:
             options["resume"] = _saved_id(
                 database.resolve().with_name("sessions.db"), key(workspace), workspace
             )
-        except (sqlite3.Error, OSError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - a failed lookup must not block launch
             logger.warning("Skipping Herdr auto-resume: %s", exc)

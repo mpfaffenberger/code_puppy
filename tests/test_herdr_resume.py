@@ -100,12 +100,32 @@ def test_custom_database_and_failed_bookmark_write(
 
     folder = Path.cwd()
 
-    def fail_write(key: str, value: str) -> None:
-        report.assert_called_once_with(value, folder)
-        raise sqlite3.OperationalError("read-only")
-
-    write = Mock(side_effect=fail_write)
+    write = Mock(side_effect=sqlite3.OperationalError("read-only"))
     monkeypatch.setattr(herdr_resume.LegacyStore, "set_meta", write)
     herdr_resume.configure(options, identity.config_dir() / "config.db")
     options["on_resumable_exit"]("session-id", folder)
     write.assert_called_once()
+    report.assert_called_once_with("session-id", folder)
+
+
+def test_failed_lookup_starts_fresh_and_failed_report_preserves_bookmark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from code_puppy import identity
+
+    monkeypatch.setattr(sys, "argv", ["pup"])
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "left")
+    monkeypatch.delenv("CODE_PUPPY_NO_HERDR_RESUME", raising=False)
+    lookup = Mock(side_effect=ImportError("missing runtime API"))
+    monkeypatch.setattr(herdr_resume, "_saved_id", lookup)
+    options = {
+        "resume": None,
+        "on_resumable_exit": Mock(side_effect=RuntimeError("report failed")),
+    }
+    herdr_resume.configure(options, identity.config_dir() / "config.db")
+    assert options["resume"] is None
+    _, key, folder = lookup.call_args.args
+    with pytest.raises(RuntimeError, match="report failed"):
+        options["on_resumable_exit"]("saved-id", folder)
+    assert herdr_resume.LegacyStore().meta(key) == "saved-id"
