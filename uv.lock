@@ -678,7 +678,7 @@ wheels = [
 
 [[package]]
 name = "code-puppy"
-version = "1.0.10"
+version = "1.0.11"
 source = { editable = "." }
 dependencies = [
     { name = "caio", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
