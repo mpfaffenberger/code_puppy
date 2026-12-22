@@ -85,8 +85,11 @@ def test_two_panes_resume_their_own_saved_session(
     assert open_pane("right") is None
 
 
+@pytest.mark.parametrize(
+    "error", [sqlite3.OperationalError("read-only"), RuntimeError("store unavailable")]
+)
 def test_custom_database_and_failed_bookmark_write(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception
 ) -> None:
     from code_puppy import identity
 
@@ -100,7 +103,7 @@ def test_custom_database_and_failed_bookmark_write(
 
     folder = Path.cwd()
 
-    write = Mock(side_effect=sqlite3.OperationalError("read-only"))
+    write = Mock(side_effect=error)
     monkeypatch.setattr(herdr_resume.LegacyStore, "set_meta", write)
     herdr_resume.configure(options, identity.config_dir() / "config.db")
     options["on_resumable_exit"]("session-id", folder)
