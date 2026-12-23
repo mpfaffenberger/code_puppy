@@ -45,6 +45,8 @@ class AgentSpec:
     system_prompt: str
     user_prompt: str = ""
     tools: tuple[str, ...] = DEFAULT_TOOLS
+    excluded_tools: tuple[str, ...] = ()
+    """Tools this agent explicitly opts out of. Absent = no exclusions."""
     model: str | None = None
     source: Path | None = None
 
@@ -57,9 +59,22 @@ class AgentSpec:
             if tool in _ALIASES:
                 mapped.append(_ALIASES[tool])
             else:
-                cleaned = tool[3:] if tool.startswith("uc:") else tool
-                mapped.append(cleaned.replace(".", "_"))
+                mapped.append(tool.removeprefix("uc:").replace(".", "_"))
         return tuple(dict.fromkeys(mapped))
+
+    def runtime_excluded_tools(self) -> frozenset[str]:
+        """The tool names to drop, mapped like ``runtime_tools``.
+
+        Applied after the allow-list (including the ``*`` case), so a tool
+        advertised later by a plugin cannot re-add an excluded one.
+        """
+        mapped: list[str] = []
+        for tool in self.excluded_tools:
+            if tool in _ALIASES:
+                mapped.append(_ALIASES[tool])
+            else:
+                mapped.append(tool.removeprefix("uc:").replace(".", "_"))
+        return frozenset(mapped)
 
 
 def agents_dir() -> Path:
@@ -104,6 +119,14 @@ def _tools(data: dict[str, Any]) -> tuple[str, ...]:
     return names or DEFAULT_TOOLS
 
 
+def _excluded_tools(data: dict[str, Any]) -> tuple[str, ...]:
+    """Tools the agent opts out of. Absent or malformed = no exclusions."""
+    raw = data.get("excluded_tools")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(item.strip() for item in raw if isinstance(item, str) and item.strip())
+
+
 def parse(name: str, data: dict[str, Any], source: Path | None = None) -> AgentSpec:
     """An agent from one file's parsed JSON.
 
@@ -124,6 +147,7 @@ def parse(name: str, data: dict[str, Any], source: Path | None = None) -> AgentS
         system_prompt=system_prompt,
         user_prompt=_prompt(data, "user_prompt"),
         tools=_tools(data),
+        excluded_tools=_excluded_tools(data),
         model=model or None,
         source=source,
     )
