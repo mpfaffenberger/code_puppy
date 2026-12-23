@@ -96,3 +96,6 @@ def install() -> None:
     """Answer ``FORMER_MODULES`` with pax's own modules. Idempotent."""
     if _FormerName not in sys.meta_path:
         sys.meta_path.insert(0, _FormerName)
+    from code_puppy.compat import claude_code
+
+    claude_code.install()

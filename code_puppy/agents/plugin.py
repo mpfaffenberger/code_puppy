@@ -23,7 +23,7 @@ its tools are the runtime's, narrowed to the tools it lists.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +36,10 @@ from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_ai_pax.builtin_plugins.coder import CoderSettings
 from pydantic_ai_pax.config.builtins import STOCK_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
-from pydantic_ai_pax.runtime.session import ClampOversizedParts
+from pydantic_ai_pax.runtime.session import (
+    ClampOversizedParts,
+    InheritedSelectionFallback,
+)
 from pydantic_ai_pax.plugins import (
     Command,
     CommandEnd,
@@ -229,6 +232,24 @@ def _has_saved_delegate_models(host: PluginHost[Any]) -> bool:
     return any(name != active for name in names)
 
 
+def _coder_sub_agents(host: PluginHost[Any]) -> SubAgents[Any] | None:
+    """Pax's loaded coder delegation, whose shared capabilities must match ours."""
+    catalog = host.plugins
+    loaded = getattr(catalog, "loaded", None) if catalog is not None else None
+    if loaded is None:
+        return None
+    coder = loaded("coder")
+    if coder is None:
+        return None
+    for capability in coder.capabilities:
+        if isinstance(capability, SubAgents) and capability.id == SUB_AGENTS_ID:
+            return capability
+        for nested in getattr(capability, "capabilities", ()):
+            if isinstance(nested, SubAgents) and nested.id == SUB_AGENTS_ID:
+                return nested
+    return None
+
+
 def _coder_settings(host: PluginHost[Any]) -> CoderSettings:
     """``coder``'s effective settings, safe to read during plugin load in any order.
 
@@ -401,11 +422,15 @@ class Agents(Plugin[AgentSettings, Any]):
                 id=SEPARATE_SUB_AGENTS_ID,
                 tool_name=SEPARATE_DELEGATE_TOOL,
             )
+        coder_delegation = _coder_sub_agents(self.host)
+        if coder_delegation is not None:
+            return replace(coder_delegation, agents=delegates)
         return SubAgents(
             agents=delegates,
             agent_folders=list(delegation.agent_folders) or None,
             id=SUB_AGENTS_ID,
             shared_capabilities=[
+                InheritedSelectionFallback(self.host.resolve_model),
                 ClampOversizedParts(),
                 *(
                     [WarnOnCacheBusts(warn=False, id=CACHE_NOTICES_CAPABILITY_ID)]

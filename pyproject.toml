@@ -19,7 +19,7 @@ dependencies = [
     # provider extra pax ships, and `local` adds BoxLite and SmolVM.
     # `tests/test_optional_support.py` fails when pax grows an extra that is
     # not covered here.
-    "pydantic-ai-pax[all,local]==0.82.0",
+    "pydantic-ai-pax[all,local]==1.0.0",
     # Keep Intel Mac installs wheel-only. Drop each constraint once the
     # corresponding x86_64 macOS wheels return.
     # - cryptography 49+ publishes arm64-only macOS wheels; 48.x ships

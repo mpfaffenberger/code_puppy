@@ -48,7 +48,6 @@ def test_main_update_command_includes_overrides_with_pax_extras(
     overrides_file = tmp_path / "overrides.txt"
     specs = [
         "pydantic-ai-pax[mcp,web]",
-        "pydantic-clai2",
         "pydantic-ai-harness[coder,skills]",
         "pydantic-ai-slim[anthropic,google,mcp,openai]",
         "pydantic-graph",
