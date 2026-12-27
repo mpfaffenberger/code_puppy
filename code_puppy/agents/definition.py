@@ -33,9 +33,22 @@ _RUNTIME_META_TOOLS: frozenset[str] = frozenset(
 
 
 def _keeps(
-    ctx: RunContext[Any], definition: ToolDefinition, allowed: frozenset[str]
+    ctx: RunContext[Any],
+    definition: ToolDefinition,
+    allowed: frozenset[str] | None,
+    excluded: frozenset[str] = frozenset(),
 ) -> bool:
-    return definition.name in allowed or definition.name in _RUNTIME_META_TOOLS
+    """Whether ``definition`` survives this agent's tool filters.
+
+    Exclusions win over everything except the runtime meta-tools, and apply
+    also when ``allowed`` is ``None`` (the ``*`` case) — otherwise an agent
+    that lists ``*`` could never opt a tool out.
+    """
+    if definition.name in _RUNTIME_META_TOOLS:
+        return True
+    if definition.name in excluded:
+        return False
+    return allowed is None or definition.name in allowed
 
 
 def prompt_for(spec: AgentSpec) -> str:
@@ -50,19 +63,21 @@ class AllowedTools(AbstractCapability[Any]):
     """Keep only the named tools from whatever toolset the agent ends up with.
 
     ``names`` is ``None`` for an agent that lists ``*``: it gets every tool the
-    runtime offers, including ones added after the agent was written.
+    runtime offers, including ones added after the agent was written — minus
+    anything in ``excluded``.
     """
 
     names: frozenset[str] | None = None
+    excluded: frozenset[str] = frozenset()
 
     def get_wrapper_toolset(
         self, toolset: AbstractToolset[Any]
     ) -> AbstractToolset[Any] | None:
-        allowed = self.names
-        if allowed is None:
+        allowed, excluded = self.names, self.excluded
+        if allowed is None and not excluded:
             return None
         return toolset.filtered(
-            lambda ctx, definition: _keeps(ctx, definition, allowed)
+            lambda ctx, definition: _keeps(ctx, definition, allowed, excluded)
         )
 
 
@@ -84,11 +99,14 @@ class ActiveAgent(AbstractCapability[Any]):
         self, toolset: AbstractToolset[Any]
     ) -> AbstractToolset[Any]:
         def allows(ctx: RunContext[Any], tool_def: ToolDefinition) -> bool:
-            tools = self.current().runtime_tools()
-            return (
-                tools is None
-                or tool_def.name in tools
-                or tool_def.name in _RUNTIME_META_TOOLS
+            spec = self.current()
+            return _keeps(
+                ctx,
+                tool_def,
+                frozenset(spec.runtime_tools())
+                if spec.runtime_tools() is not None
+                else None,
+                spec.runtime_excluded_tools(),
             )
 
         return toolset.filtered(allows)
@@ -129,7 +147,10 @@ def definition(
         capabilities.append(uc_toolset)
     capabilities.append(Capability(instructions=prompt_for(spec)))
     capabilities.append(
-        AllowedTools(names=frozenset(tools) if tools is not None else None)
+        AllowedTools(
+            names=frozenset(tools) if tools is not None else None,
+            excluded=spec.runtime_excluded_tools(),
+        )
     )
     if persona is not None:
         own = persona(spec)
