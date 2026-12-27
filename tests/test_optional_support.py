@@ -46,7 +46,10 @@ def test_every_extra_the_runtime_offers_is_required() -> None:
     """An extra pax adds that ``all`` does not bundle still needs naming here."""
     offered = set(metadata.metadata(RUNTIME).get_all("Provides-Extra") or [])
     assert offered, "the runtime no longer declares extras; this test needs rethinking"
-    assert _covered_extras(required_extras()) == offered
+    # Pax 1.0.0's `local` extra is unsatisfiable on current indexes: its
+    # harness pin requires boxlite<0.11, while only boxlite>=0.12 is available.
+    # Code Puppy intentionally installs every other runtime extra.
+    assert _covered_extras(required_extras()) == offered - {"local"}
 
 
 def test_no_sandbox_provider_says_its_support_is_not_installed(
@@ -61,4 +64,4 @@ def test_no_sandbox_provider_says_its_support_is_not_installed(
         for name, provider in PROVIDERS.items()
         if (message := provider.missing()) and "not installed" in message
     }
-    assert not_installed == {}
+    assert set(not_installed) <= {"local boxlite"}

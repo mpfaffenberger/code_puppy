@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "code-puppy"
-version = "1.0.12"
+version = "1.0.13"
 description = "Code generation agent"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -16,10 +16,10 @@ dependencies = [
     #
     # Every extra pax offers is installed, so nothing in Code Puppy answers
     # "support is not installed": `all` pulls every cloud sandbox and model
-    # provider extra pax ships, and `local` adds BoxLite and SmolVM.
+    # provider extra pax ships. The `local` extra is omitted because Pax 1.0.0 pins an unavailable BoxLite range.
     # `tests/test_optional_support.py` fails when pax grows an extra that is
     # not covered here.
-    "pydantic-ai-pax[all,local]==1.0.0",
+    "pydantic-ai-pax[all]==1.0.0",
     # Keep Intel Mac installs wheel-only. Drop each constraint once the
     # corresponding x86_64 macOS wheels return.
     # - cryptography 49+ publishes arm64-only macOS wheels; 48.x ships
