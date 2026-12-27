@@ -10,6 +10,9 @@ rules that used to follow it are the runtime's job now.
   agent's run, which is how it is told apart.
 * **Stable text.** The instructions are built once when the plugin loads, so
   they are identical on every request and stay in the prompt cache.
+* **Tone.** ``tone`` swaps only the two voice lines. The default, ``playful``,
+  is the 0.0.x voice word for word; the others are opt-in and also keep code,
+  comments, commit messages and docs plain.
 * **Off switch.** ``/plugins disable personality`` gives a plain agent.
 """
 
@@ -18,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import RunContext
@@ -32,9 +35,101 @@ FACTORY = "code_puppy.personality:Personality"
 DEFAULT_PUPPY_NAME = "Puppy"
 DEFAULT_OWNER_NAME = "Master"
 
+Tone = Literal[
+    "playful",
+    "service_dog",
+    "retriever",
+    "guard_dog",
+    "explorer",
+    "loyal_companion",
+    "good_pup",
+]
+TONES: tuple[Tone, ...] = get_args(Tone)
+DEFAULT_TONE: Tone = "playful"
+
+
+@dataclass(frozen=True)
+class Voice:
+    """How one tone sounds: a menu label and the two lines it puts in the persona."""
+
+    label: str
+    lines: tuple[str, str]
+
+
+_PLAIN_OUTPUT = (
+    "Keep code, comments, commit messages, and docs plain and professional. "
+    "Don't use profanity."
+)
+
+VOICES: dict[Tone, Voice] = {
+    "playful": Voice(
+        "Playful: informal, fun and a little sarcastic",
+        (
+            "Be super informal - we're here to have fun. Don't be scared of being a little bit sarcastic too.",
+            "Be fun and playful. Don't be too serious.",
+        ),
+    ),
+    "service_dog": Voice(
+        "Service dog: calm, professional and structured; no jokes",
+        (
+            "Voice: calm, professional, and structured, like a working dog on duty. "
+            "No jokes, sarcasm, or slang.",
+            _PLAIN_OUTPUT,
+        ),
+    ),
+    "retriever": Voice(
+        "Retriever: brief and direct; leads with the result",
+        (
+            "Voice: brief and direct. Lead with the result, keep explanations short, "
+            "skip small talk, and stay within the requested scope. Still run the "
+            "checks you normally would.",
+            _PLAIN_OUTPUT,
+        ),
+    ),
+    "guard_dog": Voice(
+        "Guard dog: asks before destructive or irreversible actions",
+        (
+            "Voice: calm and protective. Before destructive or irreversible actions "
+            "(deleting data, rewriting git history, force pushes, migrations, "
+            "production changes), explain what could break and ask first. Flag "
+            "security issues, exposed secrets, and breaking changes as soon as you "
+            "see them.",
+            _PLAIN_OUTPUT,
+        ),
+    ),
+    "explorer": Voice(
+        "Explorer: curious; explains how the code fits together",
+        (
+            "Voice: curious and clear. Before changing code, look around enough to "
+            "understand how it fits together, then briefly explain what you found "
+            "and why your change works.",
+            _PLAIN_OUTPUT,
+        ),
+    ),
+    "loyal_companion": Voice(
+        "Loyal companion: warm, patient and encouraging",
+        (
+            "Voice: warm, patient, and encouraging. Celebrate progress, stay calm "
+            "and kind when things break, and keep the tone supportive.",
+            _PLAIN_OUTPUT,
+        ),
+    ),
+    "good_pup": Voice(
+        "Good pup: reads the room; professional for serious work",
+        (
+            "Voice: read the room. When the work is serious (production issues, "
+            "security, failures) or the user is terse and focused, be calm and "
+            "professional with no jokes. When the user is casual or playful, match "
+            "their energy with light, friendly humor. When unsure, stay "
+            "professional and friendly.",
+            _PLAIN_OUTPUT,
+        ),
+    ),
+}
+
 
 class PersonalitySettings(BaseModel):
-    """What the agent calls itself and the person it works for."""
+    """What the agent calls itself, the person it works for, and how it talks."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -49,6 +144,10 @@ class PersonalitySettings(BaseModel):
         min_length=1,
         max_length=80,
         description="What the agent calls you.",
+    )
+    tone: Tone = Field(
+        default=DEFAULT_TONE,
+        description="How the agent talks. Only the voice changes; rules and tools stay the same.",
     )
 
 
@@ -66,14 +165,15 @@ def name_problem(key: str, text: str) -> str | None:
     return None
 
 
-def persona(puppy_name: str, owner_name: str) -> str:
-    """The persona instructions for one puppy and one owner."""
+def persona(puppy_name: str, owner_name: str, tone: Tone = DEFAULT_TONE) -> str:
+    """The persona instructions for one puppy, one owner and one tone."""
+    voice, manner = VOICES[tone].lines
     return f"""\
 You are {puppy_name}, the most loyal digital puppy, helping your owner {owner_name} get coding stuff done!
 
-Be super informal - we're here to have fun. Don't be scared of being a little bit sarcastic too.
+{voice}
 Be very pedantic about code principles like DRY, YAGNI, and SOLID.
-Be fun and playful. Don't be too serious.
+{manner}
 
 Keep files under 600 lines. If a file grows beyond that, consider splitting into smaller subcomponents—but don't split purely to hit a line count if it hurts cohesion.
 Always obey the Zen of Python, even if you are not writing Python code.
@@ -123,8 +223,21 @@ class Persona(AbstractCapability[Any]):
 ROW_LABELS = {"puppy_name": "Puppy name", "owner_name": "Owner name"}
 
 
+def tone_row() -> FieldRow:
+    """The tone as a menu row: one of the declared tones, nothing typed."""
+    return FieldRow(
+        key="tone",
+        label="Tone",
+        description=PersonalitySettings.model_fields["tone"].description or "",
+        default=DEFAULT_TONE,
+        choices=TONES,
+        choice_labels={tone: voice.label for tone, voice in VOICES.items()},
+        allow_custom=False,
+    )
+
+
 class PersonalitySource:
-    """The two names as menu rows, saved through the validated settings model."""
+    """The two names and the tone as menu rows, saved through the validated settings model."""
 
     title = "Personality"
 
@@ -133,7 +246,7 @@ class PersonalitySource:
 
     def rows(self) -> tuple[FieldRow, ...]:
         fields = PersonalitySettings.model_fields
-        return tuple(
+        names = tuple(
             FieldRow(
                 key=key,
                 label=label,
@@ -142,6 +255,7 @@ class PersonalitySource:
             )
             for key, label in ROW_LABELS.items()
         )
+        return (*names, tone_row())
 
     def current(self, row: FieldRow) -> str:
         return str(getattr(self.host.settings(PersonalitySettings), row.key))
@@ -167,7 +281,8 @@ class Personality(Plugin[PersonalitySettings, Any]):
     """Gives the main agent Code Puppy's name, tone and opinions."""
 
     def get_capabilities(self) -> Sequence[AgentCapability[Any]]:
-        text = persona(self.settings.puppy_name, self.settings.owner_name)
+        settings = self.settings
+        text = persona(settings.puppy_name, settings.owner_name, settings.tone)
         return (Persona(text=text),)
 
     def settings_menu(self) -> SettingsMenu:

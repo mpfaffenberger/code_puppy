@@ -142,7 +142,7 @@ async def test_delegated_sub_agents_get_no_persona() -> None:
 def test_settings_menu_edits_validates_and_resets() -> None:
     host = Host()
     source = PersonalitySource(host)  # type: ignore[arg-type]
-    puppy, owner = source.rows()
+    puppy, owner, _tone = source.rows()
     assert (puppy.key, puppy.label, puppy.default) == (
         "puppy_name",
         "Puppy name",
@@ -161,3 +161,76 @@ def test_settings_menu_edits_validates_and_resets() -> None:
 def test_plugin_declares_a_menu() -> None:
     menu = plugin().settings_menu()
     assert menu.source.title == "Personality"
+
+
+PLAYFUL_LINES = (
+    "Be super informal - we're here to have fun. Don't be scared of being a little bit sarcastic too.",
+    "Be fun and playful. Don't be too serious.",
+)
+
+
+def test_every_declared_tone_has_a_voice() -> None:
+    assert tuple(personality.VOICES) == personality.TONES
+    assert personality.DEFAULT_TONE == "playful" == personality.TONES[0]
+
+
+def test_default_tone_is_the_0_0_x_voice() -> None:
+    text = personality.persona("Boodler", "Mike")
+    assert text == personality.persona("Boodler", "Mike", "playful")
+    lines = text.splitlines()
+    assert all(lines.count(line) == 1 for line in PLAYFUL_LINES)
+    assert "profanity" not in text
+
+
+@pytest.mark.parametrize("tone", personality.TONES[1:])
+def test_other_tones_swap_only_the_two_voice_lines(tone: personality.Tone) -> None:
+    default = personality.persona("Boodler", "Mike").splitlines()
+    toned = personality.persona("Boodler", "Mike", tone).splitlines()
+    changed = [(a, b) for a, b in zip(default, toned) if a != b]
+    assert len(default) == len(toned)
+    assert [a for a, _ in changed] == list(PLAYFUL_LINES)
+    assert [b for _, b in changed] == list(personality.VOICES[tone].lines)
+    assert "Don't use profanity." in "\n".join(toned)
+
+
+def test_tone_defaults_to_playful_and_rejects_unknown_tones() -> None:
+    # Settings saved before tones existed carry no `tone` and still load.
+    saved = PersonalitySettings.model_validate(
+        {"puppy_name": "Rex", "owner_name": "Mike"}
+    )
+    assert saved.tone == "playful"
+    assert PersonalitySettings(tone="guard_dog").tone == "guard_dog"
+    with pytest.raises(ValidationError):
+        PersonalitySettings(tone="grumpy_cat")  # type: ignore[arg-type]
+
+
+async def test_the_main_agent_gets_the_chosen_tone() -> None:
+    seen: list[str] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(instructions_of(messages))
+        return ModelResponse(parts=[TextPart("woof")])
+
+    guard = BOODLER.model_copy(update={"tone": "guard_dog"})
+    agent = Agent(
+        FunctionModel(model), capabilities=list(plugin(guard).get_capabilities())
+    )
+    await agent.run("hi")
+    assert personality.VOICES["guard_dog"].lines[0] in seen[0]
+    assert PLAYFUL_LINES[0] not in seen[0]
+
+
+def test_settings_menu_picks_validates_and_resets_the_tone() -> None:
+    host = Host()
+    source = PersonalitySource(host)  # type: ignore[arg-type]
+    *_, tone = source.rows()
+    assert (tone.key, tone.label, tone.default) == ("tone", "Tone", "playful")
+    assert tone.choices == personality.TONES and tone.allow_custom is False
+    assert tone.display("retriever") == personality.VOICES["retriever"].label
+    assert source.current(tone) == "playful"
+
+    assert source.problem(tone, "grumpy_cat") is not None
+    assert source.apply(tone, "retriever") == "Saved Tone."
+    assert host.saved == BOODLER.model_copy(update={"tone": "retriever"})
+    assert source.reset(tone) == "Reset Tone."
+    assert host.saved == BOODLER
