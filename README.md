@@ -5,7 +5,7 @@
 **🐶✨The sassy AI code agent that makes IDEs look outdated ✨🐶**
 
 [![Version](https://img.shields.io/pypi/v/code-puppy?style=for-the-badge&logo=python&label=Version&color=purple)](https://pypi.org/project/code-puppy/)
-[![Python](https://img.shields.io/badge/Python-3.11--3.14-blue?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
+[![Python](https://img.shields.io/badge/Python-3.11--3.15-blue?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 [![Pydantic AI](https://img.shields.io/badge/Pydantic-AI%20Pax-success?style=for-the-badge)](https://github.com/pydantic/pydantic-ai/tree/main/src/pydantic_ai_pax)
 [![Privacy](https://img.shields.io/badge/FULL-Privacy%20Commitment-blue?style=for-the-badge)](#code-puppy-privacy-commitment)
@@ -31,7 +31,7 @@
 
 ## Quick Start
 
-Requires **Python 3.11–3.14** and [`uv`](https://docs.astral.sh/uv/).
+Requires **Python 3.11–3.15** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 # Run directly without installing
