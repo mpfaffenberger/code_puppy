@@ -7,7 +7,7 @@ name = "code-puppy"
 version = "1.0.13"
 description = "Code generation agent"
 readme = "README.md"
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.11,<3.16"
 dependencies = [
     # Code Puppy 1.0 is a distribution of pydantic-ai-pax (named pydantic-clai2
     # until 2026-11-19). pax pins pydantic-ai-harness and pydantic-ai-slim
@@ -52,6 +52,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Code Generators",
