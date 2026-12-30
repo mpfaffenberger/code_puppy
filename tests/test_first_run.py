@@ -102,8 +102,21 @@ def test_a_name_the_settings_reject_is_asked_again(store: SettingsStore) -> None
     first_run.welcome(store, read=read, write=said.append)
 
     assert len(asked) == 3
-    assert any(line.startswith("That will not work: ") for line in said)
+    assert "That will not work: String should have at most 80 characters" in said
     assert saved_names(store)["puppy_name"] == "Boodler"
+
+
+def test_a_rejected_name_is_explained_not_linked_to_pydantic_docs(
+    store: SettingsStore,
+) -> None:
+    read, _ = scripted("x" * 81 + "\n", "Tar\udcc3o\n", "Boodler\n", "Mike\n")
+    said: list[str] = []
+
+    first_run.welcome(store, read=read, write=said.append)
+
+    reasons = [line for line in said if line.startswith("That will not work: ")]
+    assert len(reasons) == 2
+    assert not any("errors.pydantic.dev" in line for line in reasons)
 
 
 def test_names_carried_over_from_0_0_x_are_not_asked_for(store: SettingsStore) -> None:

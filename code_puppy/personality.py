@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, AgentCapability, WrapRunHandler
 from pydantic_ai.run import AgentRunResult
@@ -61,8 +61,8 @@ def name_problem(key: str, text: str) -> str | None:
     """Why ``text`` cannot be this name, in the settings model's words; ``None`` when it can."""
     try:
         PersonalitySettings.model_validate({key: text})
-    except ValueError as exc:
-        return str(exc).splitlines()[-1].strip()
+    except ValidationError as exc:
+        return exc.errors()[0]["msg"]
     return None
 
 
